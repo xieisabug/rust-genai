@@ -147,3 +147,89 @@ fn test_vertex_claude_explicit_effort_keeps_suffix_in_url() -> Result<()> {
 
 	Ok(())
 }
+
+#[tokio::test]
+async fn test_vertex_auth_resolver_routes_express_and_oauth() -> Result<()> {
+	use crate::adapter::vertex::{EXPRESS, VertexAuth, VertexAuthMode};
+	let project = "https://aiplatform.googleapis.com/v1/projects/example/locations/global/";
+	let region = "https://us-east5-aiplatform.googleapis.com/v1/projects/example/locations/us-east5/";
+	let express = VertexAuth::new(VertexAuthMode::ApiKey, EXPRESS, "test-key", None)?;
+	let client = crate::Client::builder()
+		.with_service_target_resolver(express.resolver())
+		.build()?;
+	let names = client.all_models(AdapterKind::Vertex, ()).await?;
+	assert!(!names.is_empty() && names.iter().all(|m| m.id.starts_with("gemini-")));
+	assert!(client.resolve_service_target("vertex::claude-sonnet-4-6").await.is_err());
+	for (mode, endpoint, model, path, action) in [
+		(
+			VertexAuthMode::ApiKey,
+			EXPRESS,
+			"gemini-3.8-flash",
+			"models/",
+			"generateContent",
+		),
+		(
+			VertexAuthMode::Oauth,
+			project,
+			"gemini-3.8-flash",
+			"publishers/google/models/",
+			"generateContent",
+		),
+		(
+			VertexAuthMode::Oauth,
+			region,
+			"claude-sonnet-4-6",
+			"publishers/anthropic/models/",
+			"rawPredict",
+		),
+	] {
+		let auth = VertexAuth::new(mode, endpoint.trim_end_matches('/'), "test-key", None)?;
+		let client = crate::Client::builder().with_service_target_resolver(auth.resolver()).build()?;
+		for service in [ServiceType::Chat, ServiceType::ChatStream] {
+			let target = client.resolve_service_target(format!("vertex::{model}")).await?;
+			assert_eq!(target.model.adapter_kind, AdapterKind::Vertex);
+			let method = match (service, action) {
+				(ServiceType::ChatStream, "generateContent") => "streamGenerateContent?alt=sse",
+				(ServiceType::ChatStream, _) => "streamRawPredict",
+				_ => action,
+			};
+			let request = VertexAdapter::to_web_request_data(
+				target,
+				service,
+				ChatRequest::from_user("hi"),
+				ChatOptionsSet::default(),
+			)?;
+			assert_eq!(request.url, format!("{endpoint}{path}{model}:{method}"));
+			let key = mode == VertexAuthMode::ApiKey;
+			assert_eq!(request.headers.get("x-goog-api-key"), key.then_some("test-key"));
+			assert_eq!(
+				request.headers.get("Authorization"),
+				(!key).then_some("Bearer test-key")
+			);
+			assert!(!request.url.contains("test-key"));
+		}
+	}
+	Ok(())
+}
+
+#[test]
+fn test_vertex_auth_rejects_wrong_destination_or_credentials() {
+	use crate::adapter::vertex::{EXPRESS, VertexAuth, VertexAuthMode};
+	let project = "https://aiplatform.googleapis.com/v1/projects/demo/locations/global/";
+	for (mode, endpoint, key) in [
+		(VertexAuthMode::Oauth, EXPRESS, "token"),
+		(VertexAuthMode::ApiKey, project, "key"),
+		(VertexAuthMode::ServiceAccount, EXPRESS, "{}"),
+		(VertexAuthMode::ApiKey, EXPRESS, ""),
+		(VertexAuthMode::Oauth, project, "Bearer token"),
+		(VertexAuthMode::Oauth, project, r#"{"private_key":"secret"}"#),
+		(VertexAuthMode::Oauth, "https://example.org/v1/", "token"),
+		(
+			VertexAuthMode::Oauth,
+			"https://us-east5-aiplatform.googleapis.com/v1/projects/demo/locations/global/",
+			"token",
+		),
+	] {
+		assert!(VertexAuth::new(mode, endpoint, key, None).is_err());
+	}
+}

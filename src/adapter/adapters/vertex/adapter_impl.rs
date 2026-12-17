@@ -1,3 +1,4 @@
+use super::auth::{EXPRESS, VertexAuthMode};
 use crate::adapter::adapters::anthropic::{AnthropicAdapter, resolve_model_name_and_effort};
 use crate::adapter::adapters::gemini::GeminiAdapter;
 use crate::adapter::adapters::support::get_api_key;
@@ -61,11 +62,11 @@ impl Adapter for VertexAdapter {
 		});
 		// Model availability varies by region. See https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/locations for details.
 		let base_url = match std::env::var("VERTEX_LOCATION") {
-			Ok(location) => {
+			Ok(location) if location != "global" && !location.is_empty() => {
 				format!("https://{location}-aiplatform.googleapis.com/v1/projects/{project_id}/locations/{location}/")
 			}
 			// When no location is set, fall back to "global"
-			Err(_) => format!("https://aiplatform.googleapis.com/v1/projects/{project_id}/locations/global/"),
+			_ => format!("https://aiplatform.googleapis.com/v1/projects/{project_id}/locations/global/"),
 		};
 		Endpoint::from_owned(base_url)
 	}
@@ -78,16 +79,20 @@ impl Adapter for VertexAdapter {
 
 	async fn all_model_names(
 		_kind: AdapterKind,
-		_endpoint: Endpoint,
+		endpoint: Endpoint,
 		_auth: AuthData,
 		_web_client: &WebClient,
 	) -> Result<Vec<String>> {
-		Ok(vec![
+		let mut names = vec![
 			"gemini-3.8-flash".to_string(),
 			"claude-sonnet-4-6".to_string(),
 			"claude-opus-4-6".to_string(),
 			"claude-haiku-4-5".to_string(),
-		])
+		];
+		if endpoint.base_url() == EXPRESS {
+			names.retain(|name| VertexAuthMode::ApiKey.check_model(name).is_ok());
+		}
+		Ok(names)
 	}
 
 	/// Note: An unrecognized model prefix falls back to `VertexPublisher::Google` with a warning.
@@ -96,6 +101,10 @@ impl Adapter for VertexAdapter {
 	fn get_service_url(model: &ModelIden, service_type: ServiceType, endpoint: Endpoint) -> Result<String> {
 		let base_url = endpoint.base_url();
 		let (_, model_name) = model.model_name.namespace_and_name();
+		if base_url == EXPRESS {
+			VertexAuthMode::ApiKey.check_model(model_name).map_err(Error::Internal)?;
+			return GeminiAdapter::get_service_url(model, service_type, endpoint);
+		}
 		let publisher = VertexPublisher::from_model_name(model_name).unwrap_or_else(|_| {
 			warn!("Unknown Vertex AI publisher for model '{model_name}'; falling back to Google publisher");
 			VertexPublisher::Google
@@ -133,9 +142,13 @@ impl Adapter for VertexAdapter {
 		let publisher = VertexPublisher::from_model_name(model_name)?;
 		let model_name = model_name.to_string();
 
-		// For Vertex AI the "api key" is an OAuth2 Bearer token supplied by the AuthResolver
-		let api_key = get_api_key(auth, &model)?;
-		let headers = Headers::from(("Authorization".to_string(), format!("Bearer {api_key}")));
+		let credential = get_api_key(auth, &model)?;
+		let headers = if endpoint.base_url() == EXPRESS {
+			VertexAuthMode::ApiKey.check_model(&model_name).map_err(Error::Internal)?;
+			Headers::from(("x-goog-api-key", credential))
+		} else {
+			Headers::from(("Authorization", format!("Bearer {credential}")))
+		};
 
 		match publisher {
 			VertexPublisher::Google => Self::to_gemini_web_request_data(

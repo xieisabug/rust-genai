@@ -61,7 +61,7 @@ otel = []
 
 [dependencies]
 # -- Async
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "test-util", "io-util", "time"]}
+tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread", "io-std", "test-util", "io-util", "time"]}
 futures = "0.3"
 # -- Json
 serde = { version = "1", features = ["derive", "rc"] } # Opted to rc for Arc<T> serialization
@@ -83,6 +83,9 @@ derive_more = { version = "2", features = ["from", "display"] }
 value-ext = "0.1.3"
 uuid = { version = "1.21.0", features = ["v4"] }
 regex = "1"
+
+# -- Vertex service account JWT signing (also used by the default TLS backend)
+aws-lc-rs = { version = "1.16", default-features = false, features = ["aws-lc-sys", "alloc"] }
 
 # -- AWS Bedrock (optional, `bedrock-sigv4` feature)
 aws-config = { version = "1", optional = true }

@@ -26,6 +26,11 @@ pub(crate) use model_capabilities::*;
 
 pub use adapter_kind::*;
 
+/// Authentication and endpoint selection for Google Vertex AI.
+pub mod vertex {
+	pub use super::adapters::vertex::{EXPRESS, VertexAuth, VertexAuthMode, normalize_endpoint};
+}
+
 pub mod gemini_ix {
 	pub use super::adapters::gemini_ix::{EnrichedEvent, GroundingToolCount, UrlCitation};
 }

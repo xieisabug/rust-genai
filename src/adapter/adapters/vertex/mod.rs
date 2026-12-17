@@ -10,7 +10,10 @@
 // region:    --- Modules
 
 mod adapter_impl;
+mod auth;
+mod service_account;
 
 pub use adapter_impl::*;
+pub use auth::{EXPRESS, VertexAuth, VertexAuthMode, normalize_endpoint};
 
 // endregion: --- Modules
