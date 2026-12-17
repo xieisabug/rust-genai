@@ -102,6 +102,8 @@ impl OllamaAdapter {
 			let mut content = String::new();
 			let mut images = Vec::new();
 			let mut tool_calls = Vec::new();
+			// Ollama takes one `tool` message per tool result, so each response gets its own message.
+			let mut tool_responses = Vec::new();
 
 			for part in msg.content {
 				match part {
@@ -124,10 +126,19 @@ impl OllamaAdapter {
 					}
 					ContentPart::ToolResponse(tr) => {
 						// Note: Ollama native API expects role "tool" for tool response
-						ollama_msg.x_insert("content", tr.content)?;
+						tool_responses.push(json!({
+							"role": "tool",
+							"content": tr.content,
+						}));
 					}
 					_ => {}
 				}
+			}
+
+			let has_tool_responses = !tool_responses.is_empty();
+			messages.extend(tool_responses);
+			if has_tool_responses && content.is_empty() && images.is_empty() && tool_calls.is_empty() {
+				continue;
 			}
 
 			if !content.is_empty() {
@@ -217,7 +228,8 @@ mod tests {
 		);
 		assert_eq!(usage.completion_tokens, Some(40));
 		assert_eq!(usage.total_tokens, Some(61));
-		let details = usage.prompt_tokens_details.expect("details should be set");
+		assert!(usage.prompt_tokens_details.is_some(), "details should be set");
+		let details = usage.prompt_tokens_details.unwrap_or_default();
 		assert_eq!(details.cached_tokens, Some(17));
 		assert_eq!(details.cache_creation_tokens, None);
 		assert!(details.cache_creation_details.is_none());
@@ -266,6 +278,52 @@ mod tests {
 			usage.prompt_tokens_details.is_none(),
 			"cached count 0 must not produce details"
 		);
+	}
+
+	#[test]
+	fn test_into_ollama_request_parts_sends_each_tool_response() -> Result<()> {
+		use crate::chat::{ChatMessage, ToolCall, ToolResponse};
+
+		// -- Setup & Fixtures
+		let tool_calls = vec![
+			ToolCall {
+				call_id: "call_1".to_string(),
+				fn_name: "get_weather".to_string(),
+				fn_arguments: json!({"city": "Paris"}),
+				thought_signatures: None,
+			},
+			ToolCall {
+				call_id: "call_2".to_string(),
+				fn_name: "get_weather".to_string(),
+				fn_arguments: json!({"city": "Tokyo"}),
+				thought_signatures: None,
+			},
+		];
+		let tool_responses = vec![
+			ToolResponse::new("call_1", r#"{"temp": 18}"#),
+			ToolResponse::new("call_2", r#"{"temp": 25}"#),
+		];
+		let chat_req = ChatRequest::new(vec![
+			ChatMessage::user("Weather in Paris and Tokyo?"),
+			ChatMessage::from(tool_calls),
+			ChatMessage::from(tool_responses),
+		]);
+
+		// -- Exec
+		let OllamaRequestParts { messages, .. } = OllamaAdapter::into_ollama_request_parts(chat_req)?;
+
+		// -- Check
+		assert_eq!(messages.len(), 4, "one message per tool response");
+		assert_eq!(
+			messages.get(2),
+			Some(&json!({"role": "tool", "content": r#"{"temp": 18}"#}))
+		);
+		assert_eq!(
+			messages.get(3),
+			Some(&json!({"role": "tool", "content": r#"{"temp": 25}"#}))
+		);
+
+		Ok(())
 	}
 
 	#[test]

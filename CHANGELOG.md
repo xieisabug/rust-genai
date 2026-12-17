@@ -1,5 +1,73 @@
 `.` minor | `-` Fix | `+` Addition | `^` improvement | `!` Change | `>` Refactor
 
+## 2026-12-11 [v0.8.0-alpha.2](https://github.com/jeremychone/rust-genai/compare/v0.8.0-alpha.1...v0.8.0-alpha.2)
+
+- `+` New Adapters:
+  - `atlara::` - **Atlara** - local-first, OpenAI-compatible API for open models running on your own computer or in the cloud. Uses `ATLARA_API_KEY` and `https://api.atlara.ai/v1/`; the model ID is preserved and case-sensitive. Adds `AdapterKind::Atlara`, so downstream exhaustive matches must be updated. (PR #433)
+  - `impact_relay::` - **Impact Relay** - OpenAI-compatible gateway, only selected by namespace. Uses `IMPACT_RELAY_API_KEY` and `https://api.impact-relay.com/v1/`; the model ID is preserved. Adds `AdapterKind::ImpactRelay`, so downstream exhaustive matches must be updated. (PR #423)
+
+- `-` **anthropic** - `ReasoningEffort::Zero` sends each Claude model the `thinking` opt-out it accepts, instead of a `disabled` value some models reject with a 400: Opus 5, Sonnet 5 and Haiku 5.5 take `{"type": "disabled"}`, Sonnet 5.5 takes `{"type": "between_tools"}`, and Opus 5.5, Fable, Mythos and any newer release keep their default (no `thinking` field). Bedrock Converse applies the same per-model opt-out in `additionalModelRequestFields`. (PR #416)
+
+- `-` **bedrock** - SigV4 signs the `host` header with a non-default port, as reqwest sends it, so `http://localhost:4566` signs `host: localhost:4566` and the recomputed signature matches. Default ports are omitted and IPv6 literals keep their brackets. (PR #427)
+
+- `-` **ollama** - A tool message with several `ToolResponse` parts, the usual result of parallel tool calls, now sends one `tool` message per result on the native `/api/chat` protocol, instead of each response overwriting the previous one. Ollama Cloud shares the builder, so it gets the fix too. (PR #419)
+
+- `+` **openai** - An OpenAI-compatible endpoint can run without an API key by setting `AuthData::None` on an `AdapterKind::OpenAI` target, which omits the `Authorization` header for chat and embeddings. The default stays `AuthData::FromEnv("OPENAI_API_KEY")`, a missing key still fails with `ApiKeyEnvNotFound`, and delegating adapters and `OpenAIResp` still require a key. (PR #420)
+
+- `-` **openai_resp** - A stream that ends without a terminal event (`response.completed`, `response.failed`, `response.incomplete`, `error` or `[DONE]`) now fails with `Error::StreamParse` instead of looking complete. `[DONE]` and an unreadable `response.completed` or `response.incomplete` frame still keep the text and streamed tool calls and end cleanly, and a transport or HTTP error ends the stream without a second terminal-event error. (PR #422)
+
+- `-` **opencode_go** - Chat and chat stream requests send the required `x-opencode-session` header on both the OpenAI and the MiniMax paths, so they no longer fail with HTTP 400 `MissingSessionID`. The value is the `prompt_cache_key` chat option, else one process-wide `ses_<uuid>`, and a lowercase `extra_headers` entry overrides it. (PR #421)
+
+## 2026-12-03 [v0.8.0-alpha.1](https://github.com/jeremychone/rust-genai/compare/v0.7.7...v0.8.0-alpha.1)
+
+See the [v0.8.0 migration guide](docs/migration/migration-v_0_7_to_0_8.md).
+
+- `!` **chat** - Replace the four stream capture flags with `with_stream_accumulation(true)` to collect text, reasoning, thought signatures, and tool calls in `StreamEnd`. Off by default; live events and raw-body capture are unchanged. Use `with_include_reasoning(true)` and `with_include_usage(true)` to request provider data. (PR #403)
+- `+` **chat** - `StreamEnd` retains provider-supplied usage, stop reason, and response ID even without accumulation. Chat and stream responses capture HTTP headers automatically; `Headers::get` is case-insensitive. (PR #403)
+- `-` **bedrock** - Both auth modes strip reasoning suffixes like `-xhigh` from Converse and ConverseStream URLs. Effort precedence: per-call options, client defaults, then suffix.
+- `!` **bedrock** - Unset `max_tokens` now uses Bedrock defaults for `amazon.*` and OpenAI models instead of 5,000 and 16,384, respectively. Anthropic defaults and Nova high-effort restrictions are unchanged.
+
+## 2026-12-03 [v0.7.7](https://github.com/jeremychone/rust-genai/compare/v0.7.6...v0.7.7)
+
+- `+` New Adapters:
+  - `morse::` - **Morse** - OpenAI-compatible inference API for open-weight models (DeepSeek, GLM, Qwen, Kimi, Gemma and others), only selected by namespace. Uses `MORSE_API_KEY` and `https://inference.trymorse.ai/v1/`; the `vendor/model` ID is preserved and embeddings are unsupported. Adds `AdapterKind::Morse`, so downstream exhaustive matches must be updated. (PR #409)
+- `-` **openai** - A `CacheControl` on a tool message is honored instead of dropped: the message's last tool result is sent as a single text block carrying the `prompt_cache_breakpoint`, on Chat Completions (`content`) and on the Responses API (`output`), so an agent loop can cache up to its latest tool result. A tool message without `CacheControl`, and every model before GPT-5.6, keeps the plain string. (PR #412)
+- `-` **vertex** - A Claude model name with a reasoning-effort suffix (for example `vertex::claude-sonnet-4-6-high`) no longer puts that suffix into the `rawPredict`/`streamRawPredict` URL, where Vertex answered 404; the URL takes the name the body already uses, with the effort sent as `output_config.effort`. The suffix resolution now lives in a shared `resolve_model_name_and_effort`, used by the Anthropic and Vertex adapters. (PR #414)
+- `-` **webc** - A `\r\n` split across two chunks no longer ends an SSE event early: the `\r` that ended a chunk is remembered, and a `\n` opening the next chunk is dropped instead of being read as a second line end. A single-line `data:` stream was unaffected, but an Anthropic-style stream behind a proxy that sends `\r\n` could lose a delta. (PR #408)
+- `^` webc - A body that is not SSE and is cut at the 4 KiB cap now ends with `\n[truncated]`, the retained body is documented as SSE-normalized, and the variant doc says it arrives boxed in `Error::WebStream`. (PR #407)
+- `^` otel - `error.type` looks inside `Error::WebStream` for a boxed genai error, so a streamed `HttpError` reports its status (such as `429`) and `stream_response_not_sse` is reachable, instead of every wrapped failure reading `web_stream`. (PR #407)
+- `+` tests - webc unit tests for a `\r\n` split inside an event, inside the blank line, and with an empty chunk in between; plus not-SSE bodies at exactly the cap, without a `Content-Type`, and garbage after a first event. (PR #407, #408)
+
+## 2026-11-27 [v0.7.6](https://github.com/jeremychone/rust-genai/compare/v0.7.5...v0.7.6)
+
+- `+` New Adapters:
+  - `llmtr::` - **LLMTR** - OpenAI-compatible gateway, only selected by namespace. Uses `LLMTR_API_KEY` and `https://llmtr.com/v1/`; the `vendor/model` ID is preserved. Adds `AdapterKind::Llmtr`, so downstream exhaustive matches must be updated. (PR #405)
+- `-` **gemini** - Server-side tool parts (`toolCall`, `toolResponse`, `executableCode`, `codeExecutionResult`) are kept, streamed included, and replayed in place with their own `thoughtSignature` instead of being dropped, so a tool loop no longer sends a `functionCall` carrying a server part's signature. (PR #395)
+- `-` **webc** - A streamed response whose body never yields an SSE `data` line now fails with the new `Error::StreamResponseNotSse` instead of ending as a silent empty stream, so a gateway or base URL that answers `200` with a JSON or HTML page surfaces that page. Detection is by content, not by `Content-Type`: a line carrying a field other than `data`, `event`, `id`, or `retry` marks the body as not SSE, while a mislabeled but valid SSE stream is untouched. The first 4 KiB of the body is kept, cut on a UTF-8 char boundary, and nothing is retained once a `data` event arrives. The error reaches the caller as `Error::WebStream { error: Box<Error::StreamResponseNotSse> }`, so it must be downcast, and the added `Error` variant requires downstream exhaustive matches to be updated. (PR #406)
+- `.` otel - Cover `Error::StreamResponseNotSse` in the `error.type` derivation.
+- `.` examples - remove `c14-cost-cap` and `llm-budget`, since cost compute is not part of this crate scope, and the examples should be part of the respective costing crates.
+
+## 2026-11-14 [v0.7.5](https://github.com/jeremychone/rust-genai/compare/v0.7.4...v0.7.5)
+
+- `+` New Adapters:
+  - `uberllm::` - **UberLLM** - OpenAI-compatible gateway for text models from many labs, only selected by namespace. Uses `UBERLLM_API_KEY` and `https://api.uberllm.dev/v1/`; embeddings are unsupported. Adds `AdapterKind::UberLlm`, so downstream exhaustive matches must be updated. (PR #379)
+- `-` **bedrock** - `temperature` and `topP` are omitted from `inferenceConfig` for the Anthropic models that only accept the defaults (Opus 4.7+, Sonnet 5+, Haiku 5+, Fable, Mythos), by consulting the same `supports_sampling_params` capability the Anthropic adapter uses; a `tracing::warn!` is logged and `extra_body` can still set either. (PR #384)
+- `-` cohere - `ChatOptions::seed` is forwarded as `seed` in the v1 `/chat` payload, next to the other sampling options, instead of being dropped. (PR #385)
+- `-` **openai** - `temperature`, `top_p` and, on Chat Completions, `stop` are omitted for reasoning models: the o-series and the original `gpt-5` family always reject them, versioned `gpt-5.N`/`gpt-6*` only with a non-`Zero` reasoning effort, and `-chat` ids such as `gpt-5-chat-latest` keep them. Other OpenAI-compatible adapters are untouched, each dropped parameter logs a `tracing::warn!`, and `extra_body` can still set any of them. (PR #386)
+- `-` **cohere** - `all_model_names` reads the live `GET /v1/models` list instead of a hardcoded list, so new and retired models need no code change.
+- `-` **ollama_cloud** - `ChatOptions::reasoning_effort` is sent as the top-level `think` body param, through the same `into_think_value` mapping the local Ollama adapter uses, instead of being dropped. (PR #388)
+- `-` **bedrock** - `ChatOptions::tool_choice` is sent as `toolConfig.toolChoice` in Converse requests: `Auto` as `{"auto": {}}`, `Required` as `{"any": {}}`, and a named tool as `{"tool": {"name": ...}}`, next to the tools it applies to. Converse has no "none" member, so `None` sends nothing and logs a `tracing::warn!`; `toolChoice` is only written when the request carries tools. (PR #389)
+
+
+## 2026-11-11 [v0.7.4](https://github.com/jeremychone/rust-genai/compare/v0.7.3...v0.7.4)
+
+- `+` adapter - add **Standard Compute** OpenAI-compatible adapter (`standardcompute::`) (#377)
+- `-` model_name - `Deserialize` accepts the tagged form `Serialize` emits and a plain string, so a saved `ModelName` round-trips instead of failing. (PR #380)
+- `-` embed - An `EmbedOptions` that only sets `dimensions` no longer drops a client-level `capture_raw_body`; unset request fields inherit it, an explicit value still overrides. (PR #381)
+- `-` openai_resp - Streamed reasoning is captured from `output_item.done` and the terminal `output` when no delta arrived, and `thought_signatures` survive `response.incomplete` and EOF. (PR #382)
+- `-` anthropic - A `thinking` block with a missing or empty `signature` no longer fails the response: `reasoning_content` is still captured, with no empty `ThoughtSignature` part. (PR #382)
+- `^` gemini_ix - Every `gemini-4*` model routes to the Gemini Interactions adapter, not only `gemini-4-argon`; `gemini::` and `gemini_ix::` namespaces still win. (PR #383)
+
 ## 2026-11-03 [v0.7.3](https://github.com/jeremychone/rust-genai/compare/v0.7.2...v0.7.3)
 
 - `+` New Adapters:

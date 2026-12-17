@@ -4,6 +4,68 @@ A huge thank you to all the contributors. The `genai` crate is so lucky, we only
 
 _If I forgot your PR, feel free to submit a PR_
 
+## v0.8.0 (in Alpha release)
+
+- [VimalDharshan](https://github.com/VimalDharshan)
+  - [#422](https://github.com/jeremychone/rust-genai/pull/422) fix(openai_resp): end a stream with an error when it has no readable terminal event
+  - [#421](https://github.com/jeremychone/rust-genai/pull/421) fix(opencode_go): send x-opencode-session header on chat requests
+  - [#420](https://github.com/jeremychone/rust-genai/pull/420) feat(openai): allow keyless OpenAI-compatible endpoints with AuthData::None
+- [sachinkrgarg](https://github.com/sachinkrgarg)
+  - [#433](https://github.com/jeremychone/rust-genai/pull/433) feat(adapter): add Atlara OpenAI-compatible adapter
+- [v3rysp3d](https://github.com/v3rysp3d)
+  - [#427](https://github.com/jeremychone/rust-genai/pull/427) fix(bedrock): sign the port in the SigV4 host header
+- [regimen9u](https://github.com/regimen9u)
+  - [#423](https://github.com/jeremychone/rust-genai/pull/423) feat(adapter): add Impact Relay OpenAI-compatible adapter
+- [1AbdullahButt](https://github.com/1AbdullahButt)
+  - [#419](https://github.com/jeremychone/rust-genai/pull/419) fix(ollama): send each tool response as its own tool message
+- [aldiyen](https://github.com/aldiyen)
+  - [#416](https://github.com/jeremychone/rust-genai/pull/416) fix(anthropic): send each model the thinking opt-out it accepts for ReasoningEffort::Zero
+- [ropoctl](https://github.com/ropoctl)
+  - [#403](https://github.com/jeremychone/rust-genai/pull/403) feat(chat): separate stream accumulation from provider opt-ins, and retain response metadata automatically
+
+## v0.7.7 
+
+- [vdavid](https://github.com/vdavid)
+  - [#408](https://github.com/jeremychone/rust-genai/pull/408) fix(webc): keep an SSE event when a `\r\n` is split across two chunks
+  - [#407](https://github.com/jeremychone/rust-genai/pull/407) webc: mark a not-SSE body cut at 4 KiB as `[truncated]`, and report the boxed error in `Error::WebStream`
+- [aldiyen](https://github.com/aldiyen)
+  - [#414](https://github.com/jeremychone/rust-genai/pull/414) fix(vertex): strip the reasoning-effort suffix from the Claude rawPredict URL
+- [wouterdebie](https://github.com/wouterdebie)
+  - [#412](https://github.com/jeremychone/rust-genai/pull/412) fix(openai): honor a cache breakpoint on a tool result
+- [danruif](https://github.com/danruif)
+  - [#409](https://github.com/jeremychone/rust-genai/pull/409) feat(adapter): add Morse OpenAI-compatible adapter
+
+## v0.7.6 
+
+- [vdavid](https://github.com/vdavid)
+  - [#406](https://github.com/jeremychone/rust-genai/pull/406) fix(webc): error on a streamed response whose body is not SSE
+- [knowhycodata](https://github.com/knowhycodata)
+  - [#405](https://github.com/jeremychone/rust-genai/pull/405) feat(adapter): add LLMTR OpenAI-compatible provider
+- [vagmi](https://github.com/vagmi)
+  - [#395](https://github.com/jeremychone/rust-genai/pull/395) fix(gemini): keep server-side tool parts and replay them in order with their own signatures when built-in tools are mixed with function calls
+- [Mattbusel](https://github.com/Mattbusel)
+  - #393 - fix(example): c14-cost-cap with better price compute
+
+
+## v0.7.5
+
+- [pcbeingused333](https://github.com/pcbeingused333)
+  - [#389](https://github.com/jeremychone/rust-genai/pull/389) fix(bedrock): send tool_choice in Converse toolConfig
+  - [#388](https://github.com/jeremychone/rust-genai/pull/388) fix(ollama_cloud): send reasoning_effort as think
+  - [#386](https://github.com/jeremychone/rust-genai/pull/386) fix(openai): omit temperature/top_p/stop for reasoning models
+  - [#385](https://github.com/jeremychone/rust-genai/pull/385) fix(cohere): send ChatOptions seed in the v1 chat payload
+  - [#384](https://github.com/jeremychone/rust-genai/pull/384) fix(bedrock): omit temperature/topP for Anthropic models without sampling support
+- [PSA-Team-source](https://github.com/PSA-Team-source)
+  - [#379](https://github.com/jeremychone/rust-genai/pull/379) feat(adapter): add UberLLM OpenAI-compatible adapter
+
+## v0.7.4
+
+- [pcbeingused333](https://github.com/pcbeingused333)
+  - [#380](https://github.com/jeremychone/rust-genai/pull/380) fix(model_name): deserialize what Serialize produces
+  - [#381](https://github.com/jeremychone/rust-genai/pull/381) fix(embed): preserve client raw body capture with request options
+- [ropoctl](https://github.com/ropoctl)
+  - [#382](https://github.com/jeremychone/rust-genai/pull/382) fix(openai_resp, anthropic): capture reasoning on output_item.done/incomplete and unsigned thinking
+
 ## v0.7.3
 
 - [pcbeingused333](https://github.com/pcbeingused333)

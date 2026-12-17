@@ -2,13 +2,29 @@ use super::{OpenAIAdapter, ToWebRequestDataOptions};
 use crate::adapter::AdapterKind;
 use crate::chat::{
 	CacheControl, ChatMessage, ChatOptions, ChatOptionsSet, ChatRequest, ContentPart, MessageContent, Tool, ToolCall,
-	ToolChoice,
+	ToolChoice, ToolResponse,
 };
 use crate::resolver::{AuthData, Endpoint};
 use crate::{ModelIden, ServiceTarget};
 use serde_json::{Value, json};
 
 type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
+
+#[test]
+fn test_kunavo_lists_only_chat_models_without_filtering_custom_endpoints() -> Result<()> {
+	let body = json!({"data": [
+		{"id": "claude-haiku-4-5", "kunavo": {"endpoint": "chat"}},
+		{"id": "video-model", "kunavo": {"endpoint": "video"}},
+		{"id": "unclassified"},
+		{"id": "gpt-5-5", "kunavo": {"endpoint": "chat"}}
+	]});
+
+	let chat = OpenAIAdapter::parse_model_names(AdapterKind::Kunavo, body.clone())?;
+	assert_eq!(chat, ["claude-haiku-4-5", "gpt-5-5"]);
+	let all = OpenAIAdapter::parse_model_names(AdapterKind::Custom(1), body)?;
+	assert_eq!(all, ["claude-haiku-4-5", "video-model", "unclassified", "gpt-5-5"]);
+	Ok(())
+}
 
 #[test]
 fn test_cache_control_without_eligible_content_does_not_fail_chat_completion() -> Result<()> {
@@ -416,6 +432,61 @@ fn test_gpt_5_6_chat_completion_places_breakpoint_on_last_eligible_block() -> Re
 }
 
 #[test]
+fn test_gpt_5_6_chat_completion_places_breakpoint_on_a_tool_result() -> Result<()> {
+	// -- Setup & Fixtures
+	let target = ServiceTarget {
+		model: ModelIden::new(AdapterKind::OpenAI, "gpt-5.6"),
+		auth: AuthData::from_single("test-key"),
+		endpoint: Endpoint::from_static("https://api.openai.com/v1/"),
+	};
+	let calls = ChatMessage::assistant(vec![
+		ToolCall {
+			call_id: "call_1".to_string(),
+			fn_name: "get_weather".to_string(),
+			fn_arguments: json!({}),
+			thought_signatures: None,
+		},
+		ToolCall {
+			call_id: "call_2".to_string(),
+			fn_name: "get_weather".to_string(),
+			fn_arguments: json!({}),
+			thought_signatures: None,
+		},
+	]);
+	let results = ChatMessage::from(vec![
+		ToolResponse::new("call_1", "sunny"),
+		ToolResponse::new("call_2", "rainy"),
+	])
+	.with_options(CacheControl::Ephemeral);
+	let chat_req = ChatRequest::new(vec![ChatMessage::user("hello"), calls, results]);
+
+	// -- Exec
+	let web_req = OpenAIAdapter::util_to_web_request_data(
+		target,
+		crate::adapter::ServiceType::Chat,
+		chat_req,
+		ChatOptionsSet::default(),
+		None,
+	)?;
+
+	// -- Check
+	assert_eq!(web_req.payload["prompt_cache_options"]["mode"], "explicit");
+	let messages = web_req.payload["messages"]
+		.as_array()
+		.ok_or_else(|| std::io::Error::other("messages should be an array"))?;
+	let tools: Vec<&Value> = messages.iter().filter(|message| message["role"] == "tool").collect();
+	assert_eq!(tools.len(), 2);
+	// The message's last result carries the breakpoint, as a `text` block.
+	assert_eq!(tools[0]["content"], "sunny");
+	assert_eq!(
+		tools[1]["content"],
+		json!([{ "type": "text", "text": "rainy", "prompt_cache_breakpoint": { "mode": "explicit" } }])
+	);
+
+	Ok(())
+}
+
+#[test]
 fn test_gpt_5_5_chat_completion_keeps_legacy_cache_retention() -> Result<()> {
 	// -- Setup & Fixtures
 	let target = ServiceTarget {
@@ -690,6 +761,109 @@ fn test_deepseek_web_mixed_stream_replays_signed_calls() -> Result<()> {
 	Ok(())
 }
 
+fn chat_payload(model: &str, options: ChatOptions) -> Value {
+	let target = ServiceTarget {
+		model: ModelIden::new(AdapterKind::OpenAI, model),
+		auth: AuthData::from_single("test-key"),
+		endpoint: Endpoint::from_static("https://api.openai.com/v1/"),
+	};
+	let options_set = ChatOptionsSet::default().with_chat_options(Some(&options));
+	OpenAIAdapter::util_to_web_request_data(
+		target,
+		crate::adapter::ServiceType::Chat,
+		ChatRequest::from_user("hello"),
+		options_set,
+		None,
+	)
+	.expect("payload should build")
+	.payload
+}
+
+/// Reasoning models answer `temperature`, `top_p` and `stop` with an HTTP 400.
+#[test]
+fn test_openai_reasoning_models_omit_sampling_params_and_stop() {
+	for model in ["o1", "o3", "o3-mini", "o4-mini", "gpt-5", "gpt-5-mini", "gpt-5-nano"] {
+		let options = ChatOptions::default()
+			.with_temperature(0.5)
+			.with_top_p(0.9)
+			.with_stop_sequences(vec!["END".to_string()]);
+		let payload = chat_payload(model, options);
+		assert!(payload.get("temperature").is_none(), "temperature sent to {model}");
+		assert!(payload.get("top_p").is_none(), "top_p sent to {model}");
+		assert!(payload.get("stop").is_none(), "stop sent to {model}");
+	}
+}
+
+#[test]
+fn test_openai_non_reasoning_models_keep_sampling_params_and_stop() {
+	for model in ["gpt-4o", "gpt-4.1", "gpt-5-chat-latest", "gpt-5.6", "gpt-6-luna", "gpt-6-astra"] {
+		let options = ChatOptions::default()
+			.with_temperature(0.5)
+			.with_top_p(0.9)
+			.with_stop_sequences(vec!["END".to_string()]);
+		let payload = chat_payload(model, options);
+		assert_eq!(payload["temperature"], 0.5, "temperature for {model}");
+		assert_eq!(payload["top_p"], 0.9, "top_p for {model}");
+		assert_eq!(payload["stop"], json!(["END"]), "stop for {model}");
+	}
+}
+
+#[test]
+fn test_openai_stream_include_usage_opt_in() {
+	let build = |options: ChatOptions| {
+		let options_set = ChatOptionsSet::default().with_chat_options(Some(&options));
+		OpenAIAdapter::util_to_web_request_data(
+			target("gpt-4o-mini"),
+			crate::adapter::ServiceType::ChatStream,
+			ChatRequest::from_user("hello"),
+			options_set,
+			None,
+		)
+		.expect("payload should build")
+		.payload
+	};
+
+	let default_payload = build(ChatOptions::default());
+	assert!(default_payload.get("stream_options").is_none());
+
+	let accum_only = build(ChatOptions::default().with_stream_accumulation(true));
+	assert!(accum_only.get("stream_options").is_none());
+
+	let with_usage = build(ChatOptions::default().with_include_usage(true));
+	assert_eq!(with_usage["stream_options"], json!({"include_usage": true}));
+}
+
+// region:    --- Anonymous Auth
+
+fn openai_chat_web_req(auth: AuthData) -> crate::Result<crate::adapter::WebRequestData> {
+	openai_chat_web_req_for_kind(AdapterKind::OpenAI, auth)
+}
+
+fn openai_chat_web_req_for_kind(kind: AdapterKind, auth: AuthData) -> crate::Result<crate::adapter::WebRequestData> {
+	use crate::adapter::{Adapter, ServiceType};
+
+	let target = ServiceTarget {
+		model: ModelIden::new(kind, "some-model"),
+		auth,
+		endpoint: Endpoint::from_static("https://keyless.example.com/v1/"),
+	};
+	OpenAIAdapter::to_web_request_data(
+		target,
+		ServiceType::Chat,
+		ChatRequest::from_user("hello"),
+		ChatOptionsSet::default(),
+	)
+}
+
+#[test]
+fn test_openai_chat_auth_none_omits_authorization_header() -> Result<()> {
+	let web_req = openai_chat_web_req(AuthData::None)?;
+
+	assert!(web_req.headers.get("Authorization").is_none());
+
+	Ok(())
+}
+
 #[test]
 fn test_usage_deepseek_cache_hit_alias() {
 	for adapter in [AdapterKind::OpenAI, AdapterKind::DeepSeek] {
@@ -717,3 +891,45 @@ fn test_usage_xai_inclusive_and_separate_reasoning() {
 		assert_eq!(input + expected, total);
 	}
 }
+
+#[test]
+fn test_openai_chat_auth_key_sets_authorization_header() -> Result<()> {
+	let web_req = openai_chat_web_req(AuthData::from_single("test-key"))?;
+
+	assert_eq!(web_req.headers.get("Authorization"), Some("Bearer test-key"));
+
+	Ok(())
+}
+
+#[test]
+fn test_openai_chat_auth_missing_env_still_fails() {
+	let res = openai_chat_web_req(AuthData::from_env("GENAI_TEST_ENV_NAME_THAT_IS_NOT_SET"));
+
+	assert!(matches!(
+		res,
+		Err(crate::Error::Resolver {
+			resolver_error: crate::resolver::Error::ApiKeyEnvNotFound { .. },
+			..
+		})
+	));
+}
+
+#[test]
+fn test_openai_chat_auth_none_still_fails_for_delegating_adapter() {
+	for kind in [AdapterKind::Groq, AdapterKind::Custom(0)] {
+		let res = openai_chat_web_req_for_kind(kind, AuthData::None);
+
+		assert!(
+			matches!(
+				res,
+				Err(crate::Error::Resolver {
+					resolver_error: crate::resolver::Error::ResolverAuthDataNotSingleValue,
+					..
+				})
+			),
+			"{kind:?} must still require a key"
+		);
+	}
+}
+
+// endregion: --- Anonymous Auth

@@ -58,11 +58,7 @@ async fn run_stream(body: String, adapter: AdapterKind) -> (Vec<ChatStreamEvent>
 		auth: AuthData::Key("test".to_string()),
 		model: ModelIden::new(adapter, "test-model"),
 	};
-	let options = ChatOptions::default()
-		.with_capture_usage(true)
-		.with_capture_content(true)
-		.with_capture_reasoning_content(true)
-		.with_capture_tool_calls(true);
+	let options = ChatOptions::default().with_stream_accumulation(true);
 	let response = client
 		.exec_chat_stream(target, ChatRequest::from_user("hi"), Some(&options))
 		.await
@@ -212,4 +208,39 @@ async fn deepseek_cache_usage_survives_native_stop_and_gateway_tail() {
 		assert_eq!(counts.prompt_tokens_details.unwrap().cached_tokens, Some(80));
 		assert_eq!((counts.prompt_tokens, counts.completion_tokens, counts.total_tokens), (Some(100), Some(20), Some(120)));
 	}
+}
+
+#[tokio::test]
+async fn empty_stream_deltas_do_not_warn() {
+	use std::sync::atomic::{AtomicUsize, Ordering};
+	use tracing::instrument::WithSubscriber;
+	use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+	#[derive(Default)]
+	struct CountWarnings(std::sync::Arc<AtomicUsize>);
+
+	impl<S: tracing::Subscriber> Layer<S> for CountWarnings {
+		fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+			let metadata = event.metadata();
+			if *metadata.level() == tracing::Level::WARN
+				&& metadata.target() == "genai::adapter::adapters::openai::streamer"
+			{
+				self.0.fetch_add(1, Ordering::Relaxed);
+			}
+		}
+	}
+
+	let warnings = CountWarnings::default();
+	let subscriber = tracing_subscriber::registry().with(CountWarnings(warnings.0.clone()));
+	let (_events, end) = run(&[
+		(serde_json::json!({ "role": "assistant" }), None),
+		(serde_json::json!({ "content": "" }), None),
+		(serde_json::json!({ "reasoning_content": "" }), None),
+		(serde_json::json!({ "content": "hello" }), Some("stop")),
+	])
+	.with_subscriber(subscriber)
+	.await;
+
+	assert_eq!(warnings.0.load(Ordering::Relaxed), 0);
+	assert_eq!(end.captured_first_text(), Some("hello"));
 }

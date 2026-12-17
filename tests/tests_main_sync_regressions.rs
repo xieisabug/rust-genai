@@ -71,7 +71,7 @@ async fn stream(events: Vec<Value>, capture: bool) -> (StreamEnd, String) {
 		auth: AuthData::from_single("fixture"),
 		model: ModelIden::new(AdapterKind::OpenAIResp, "gpt-5"),
 	};
-	let options = ChatOptions::default().with_capture_content(capture);
+	let options = ChatOptions::default().with_stream_accumulation(capture);
 	let mut response = client()
 		.exec_chat_stream(target, ChatRequest::from_user("fixture"), Some(&options))
 		.await
@@ -374,6 +374,7 @@ fn borrowed_tool_helpers_keep_reasoning_and_part_order() {
 		ContentPart::ToolCall(call),
 	]);
 	let response = ChatResponse {
+		response_headers: None,
 		content: content.clone(),
 		reasoning_content: Some("thinking".into()),
 		model_iden: ModelIden::new(AdapterKind::Anthropic, "claude"),
@@ -478,8 +479,7 @@ async fn test_deepseek_web_stream_round_trip_with_client_tool() {
 	let (endpoint, first) = serve(body, "text/event-stream").await;
 	let target = |endpoint| ServiceTarget { endpoint, auth: AuthData::from_single("fixture"),
 		model: ModelIden::new(AdapterKind::DeepSeek, "deepseek-flash") };
-	let options = ChatOptions { deepseek_web: Some(true), capture_tool_calls: Some(true),
-		capture_content: Some(true), ..Default::default() };
+	let options = ChatOptions { deepseek_web: Some(true), ..Default::default() }.with_stream_accumulation(true);
 	let mut stream = client().exec_chat_stream(target(endpoint), ChatRequest::from_user("read"), Some(&options))
 		.await.unwrap().stream;
 	let (mut response, mut live, mut text_before_live) = (None, Vec::new(), false);

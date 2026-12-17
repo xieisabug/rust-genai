@@ -13,13 +13,19 @@ use genai::chat::ReasoningEffort;
 use serial_test::serial;
 
 // Cross-region inference profile: newer models are only reachable through one.
-const MODEL: &str = "bedrock_api::global.openai.gpt-5.6-terra";
+const MODEL: &str = "bedrock_api::global.openai.gpt-6-luna";
+
+const MODEL_OPENAI: &str = "bedrock_api::global.openai.gpt-6-luna";
+const MODEL_ANTHROPIC: &str = "bedrock_api::us.anthropic.claude-haiku-5-5";
+
 // Bare (non-profile) id, to exercise publisher detection without a geography prefix.
 const MODEL_BARE: &str = "bedrock_api::amazon.nova-lite-v1:0";
 // Nova 2 reasons with `reasoningConfig.maxReasoningEffort`.
 const MODEL_NOVA_2: &str = "bedrock_api::us.amazon.nova-2-lite-v1:0";
 // Claude with adaptive thinking: rejects `thinking.type: enabled`, needs `output_config.effort`.
 const MODEL_CLAUDE_ADAPTIVE: &str = "bedrock_api::us.anthropic.claude-opus-5-5";
+// Claude that rejects `thinking.type: disabled` but takes `between_tools`.
+const MODEL_CLAUDE_BETWEEN_TOOLS: &str = "bedrock_api::us.anthropic.claude-sonnet-5-5";
 
 // region:    --- Chat
 
@@ -56,11 +62,25 @@ async fn test_chat_reasoning_claude_adaptive_high_ok() -> TestResult<()> {
 	common_tests::common_test_chat_reasoning_ok(MODEL_CLAUDE_ADAPTIVE, ReasoningEffort::High, None).await
 }
 
-/// Opus 5 rejects `thinking.type: disabled`, so `Zero` must send no reasoning fields.
+/// Opus 5.5 can't turn thinking off and rejects `thinking.type: disabled`, so `Zero` sends no reasoning fields.
 #[tokio::test]
 #[serial(bedrock_api)]
 async fn test_chat_reasoning_claude_adaptive_zero_ok() -> TestResult<()> {
 	common_tests::common_test_chat_reasoning_ok(MODEL_CLAUDE_ADAPTIVE, ReasoningEffort::Zero, None).await
+}
+
+/// Haiku 5.5 thinks by default; `Zero` sends `thinking.type: disabled`.
+#[tokio::test]
+#[serial(bedrock_api)]
+async fn test_chat_reasoning_claude_zero_disabled_ok() -> TestResult<()> {
+	common_tests::common_test_chat_reasoning_ok(MODEL_ANTHROPIC, ReasoningEffort::Zero, None).await
+}
+
+/// Sonnet 5.5 rejects `disabled`; `Zero` sends `thinking.type: between_tools`.
+#[tokio::test]
+#[serial(bedrock_api)]
+async fn test_chat_reasoning_claude_zero_between_tools_ok() -> TestResult<()> {
+	common_tests::common_test_chat_reasoning_ok(MODEL_CLAUDE_BETWEEN_TOOLS, ReasoningEffort::Zero, None).await
 }
 
 // endregion: --- Chat
@@ -86,6 +106,60 @@ async fn test_chat_stream_tool_capture_ok() -> TestResult<()> {
 }
 
 // endregion: --- Chat Stream
+
+// region:    --- Binary Tests
+
+/// NOTE: OpenAI - Does not see to get the image, describe something random (might be AWS settings)
+/// NOTE: Anthropic - say `I don't see an image attached to your message. Could you try uploading it again?` but it's a link??
+// #[tokio::test]
+// async fn test_chat_binary_image_url_ok() -> TestResult<()> {
+// 	common_tests::common_test_chat_image_url_ok(MODEL_ANTHROPIC).await
+// }
+
+#[tokio::test]
+async fn test_chat_binary_image_b64_ok() -> TestResult<()> {
+	// openai
+	common_tests::common_test_chat_image_b64_ok(MODEL_OPENAI).await?;
+	// anthropic
+	common_tests::common_test_chat_image_b64_ok(MODEL_ANTHROPIC).await?;
+	Ok(())
+}
+
+#[tokio::test]
+async fn test_chat_binary_pdf_b64_ok() -> TestResult<()> {
+	// openai (PDF NOT AVAILABLE on AWS)
+	// common_tests::common_test_chat_pdf_b64_ok(MODEL_OPENAI).await?;
+
+	// anthropic
+	common_tests::common_test_chat_pdf_b64_ok(MODEL_ANTHROPIC).await?;
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn test_chat_binary_multi_b64_ok() -> TestResult<()> {
+	// openai (PDF not supported, and this request as image & pdf doc)
+	// common_tests::common_test_chat_multi_binary_b64_ok(MODEL_OPENAI).await?;
+
+	// anthropic
+	common_tests::common_test_chat_multi_binary_b64_ok(MODEL_ANTHROPIC).await?;
+
+	Ok(())
+}
+
+// No video model setup yet.
+// #[tokio::test]
+// async fn test_chat_binary_audio_b64_ok() -> TestResult<()> {
+// 	common_tests::common_test_chat_audio_b64_ok(MODEL).await
+// }
+
+// No video model setup yet.
+// #[tokio::test]
+// async fn test_chat_binary_video_b64_ok() -> TestResult<()> {
+// 	common_tests::common_test_chat_video_b64_ok(MODEL).await
+// }
+
+// endregion: --- Binary Tests
 
 // region:    --- Tools
 

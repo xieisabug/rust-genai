@@ -1,4 +1,4 @@
-use super::RespResponse;
+use super::{RespResponse, extract_resp_reasoning_texts};
 use crate::adapter::adapters::support::{StreamerCapturedData, StreamerOptions, new_frame_tap};
 use crate::adapter::inter_stream::{InterStreamEnd, InterStreamEvent};
 use crate::chat::{ChatOptionsSet, ContentPart, StopReason, ToolCall};
@@ -18,6 +18,9 @@ pub struct OpenAIRespStreamer {
 	// -- Set by the poll_next
 	/// Flag to prevent polling the EventSource after a MessageStop event
 	done: bool,
+	/// Set when the stream said it ended without a readable terminal event: a `[DONE]` frame (sent by some
+	/// Responses-compatible endpoints) or a `response.completed` / `response.incomplete` frame that failed to parse.
+	saw_end_marker: bool,
 	captured_data: StreamerCapturedData,
 
 	in_progress_tool_calls: BTreeMap<usize, ToolCall>,
@@ -27,6 +30,7 @@ pub struct OpenAIRespStreamer {
 	partial_image_items: BTreeMap<usize, Value>,
 	final_image_indexes: BTreeSet<usize>,
 	text_parts_seen: BTreeSet<(usize, usize)>,
+	streamed_reasoning_indexes: BTreeSet<usize>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -78,7 +82,7 @@ enum RespStreamEvent {
 	#[serde(rename = "response.reasoning_text.delta")]
 	ReasoningTextDelta {
 		#[serde(default)]
-		_output_index: usize,
+		output_index: usize,
 		#[serde(default)]
 		_content_index: usize,
 		delta: String,
@@ -97,7 +101,7 @@ enum RespStreamEvent {
 	#[serde(rename = "response.reasoning_summary_text.delta")]
 	ReasoningSummaryTextDelta {
 		#[serde(default)]
-		_output_index: usize,
+		output_index: usize,
 		#[serde(default)]
 		_summary_index: usize,
 		delta: String,
@@ -154,6 +158,7 @@ impl OpenAIRespStreamer {
 		Self {
 			inner: inner.with_frame_tap(frame_tap),
 			done: false,
+			saw_end_marker: false,
 			options: StreamerOptions::new(model_iden, options_set),
 			captured_data: Default::default(),
 			in_progress_tool_calls: BTreeMap::new(),
@@ -161,6 +166,7 @@ impl OpenAIRespStreamer {
 			partial_image_items: BTreeMap::new(),
 			final_image_indexes: BTreeSet::new(),
 			text_parts_seen: BTreeSet::new(),
+			streamed_reasoning_indexes: BTreeSet::new(),
 		}
 	}
 
@@ -274,6 +280,46 @@ impl OpenAIRespStreamer {
 			}
 		}
 	}
+
+	/// Fallback extraction of encrypted reasoning blobs (`thought_signatures`) and
+	/// reasoning summary/content text from the terminal response's `output` items
+	/// when they were not already captured from incremental stream events.
+	fn capture_reasoning_output(&mut self, output: &[Value]) {
+		if !self.options.capture_reasoning_content {
+			return;
+		}
+
+		// Extract encrypted reasoning content from output items
+		// (OpenAI equivalent of Gemini thought signatures).
+		// Only used as a fallback — `output_item.done` is the
+		// primary source. Some backends don't echo `output` in
+		// `response.completed` (it comes back empty), but for
+		// backends that do, this picks up anything missed.
+		if self.captured_data.thought_signatures.is_none() {
+			let mut thought_sigs: Vec<String> = Vec::new();
+			for item in output {
+				if item.x_get_str("type").ok() == Some("reasoning")
+					&& let Ok(encrypted) = item.x_get_str("encrypted_content")
+					&& !encrypted.is_empty()
+				{
+					thought_sigs.push(encrypted.to_string());
+				}
+			}
+			if !thought_sigs.is_empty() {
+				self.captured_data.thought_signatures = Some(thought_sigs);
+			}
+		}
+
+		if self.captured_data.reasoning_content.is_none() {
+			let mut reasoning_parts: Vec<String> = Vec::new();
+			for item in output {
+				reasoning_parts.extend(extract_resp_reasoning_texts(item));
+			}
+			if !reasoning_parts.is_empty() {
+				self.captured_data.reasoning_content = Some(reasoning_parts.join("\n"));
+			}
+		}
+	}
 }
 
 impl futures::Stream for OpenAIRespStreamer {
@@ -291,6 +337,24 @@ impl futures::Stream for OpenAIRespStreamer {
 					let stream_event: RespStreamEvent = match serde_json::from_str(&message.data) {
 						Ok(stream_event) => stream_event,
 						Err(serde_error) => {
+							if message.data.trim() == "[DONE]" {
+								self.saw_end_marker = true;
+								continue;
+							}
+							match terminal_frame_type(&message.data).as_deref() {
+								// An unreadable failure must not pass as a clean finish.
+								Some("response.failed") => {
+									self.done = true;
+									return Poll::Ready(Some(Err(Error::StreamParse {
+										model_iden: self.options.model_iden.clone(),
+										serde_error,
+									})));
+								}
+								// The frame says the answer ended, so the text and tool calls gathered are kept (some compatible
+								// backends leave required fields out of it).
+								Some("response.completed" | "response.incomplete") => self.saw_end_marker = true,
+								_ => {}
+							}
 							// If we are in debug, we might want to know about this
 							tracing::warn!(
 								"OpenAIRespStreamer - fail to parse event (skipping). Cause: {serde_error}. Data: {}",
@@ -330,15 +394,29 @@ impl futures::Stream for OpenAIRespStreamer {
 							// via this stream of `output_item.done` events. Reading them
 							// here keeps the prefix cache round-trip working regardless
 							// of whether the backend echoes `output` at the end.
-							if self.options.capture_reasoning_content
-								&& item_type == Some("reasoning")
-								&& let Ok(encrypted) = item.x_get_str("encrypted_content")
-								&& !encrypted.is_empty()
-							{
-								self.captured_data
-									.thought_signatures
-									.get_or_insert_with(Vec::new)
-									.push(encrypted.to_string());
+							if self.options.capture_reasoning_content && item_type == Some("reasoning") {
+								if let Ok(encrypted) = item.x_get_str("encrypted_content")
+									&& !encrypted.is_empty()
+								{
+									self.captured_data
+										.thought_signatures
+										.get_or_insert_with(Vec::new)
+										.push(encrypted.to_string());
+								}
+								if !self.streamed_reasoning_indexes.contains(&output_index) {
+									let texts = extract_resp_reasoning_texts(&item);
+									if !texts.is_empty() {
+										self.streamed_reasoning_indexes.insert(output_index);
+										let joined = texts.join("\n");
+										match self.captured_data.reasoning_content {
+											Some(ref mut existing) if !existing.is_empty() => {
+												existing.push('\n');
+												existing.push_str(&joined);
+											}
+											_ => self.captured_data.reasoning_content = Some(joined),
+										}
+									}
+								}
 							}
 							// For a function_call, the complete arguments live on `done`. `arguments.delta`
 							// may be truncated or arrive before `output_item.added`; a non-empty `arguments` on `done` wins.
@@ -395,7 +473,10 @@ impl futures::Stream for OpenAIRespStreamer {
 							return Poll::Ready(Some(Ok(InterStreamEvent::Chunk(text))));
 						}
 
-						RespStreamEvent::ReasoningTextDelta { delta, .. } => {
+						RespStreamEvent::ReasoningTextDelta {
+							output_index, delta, ..
+						} => {
+							self.streamed_reasoning_indexes.insert(output_index);
 							if self.options.capture_reasoning_content {
 								self.captured_data
 									.reasoning_content
@@ -405,7 +486,10 @@ impl futures::Stream for OpenAIRespStreamer {
 							return Poll::Ready(Some(Ok(InterStreamEvent::ReasoningChunk(delta))));
 						}
 
-						RespStreamEvent::ReasoningSummaryTextDelta { delta, .. } => {
+						RespStreamEvent::ReasoningSummaryTextDelta {
+							output_index, delta, ..
+						} => {
+							self.streamed_reasoning_indexes.insert(output_index);
 							if self.options.capture_reasoning_content {
 								self.captured_data.reasoning_content.get_or_insert_default().push_str(&delta);
 							}
@@ -472,27 +556,7 @@ impl futures::Stream for OpenAIRespStreamer {
 
 							self.capture_tool_calls(&response.output);
 							self.capture_content_parts(&response.output);
-
-							// Extract encrypted reasoning content from output items
-							// (OpenAI equivalent of Gemini thought signatures).
-							// Only used as a fallback — `output_item.done` is the
-							// primary source. Some backends don't echo `output` in
-							// `response.completed` (it comes back empty), but for
-							// backends that do, this picks up anything missed.
-							if self.options.capture_reasoning_content && self.captured_data.thought_signatures.is_none()
-							{
-								let mut thought_sigs: Vec<String> = Vec::new();
-								for item in &response.output {
-									if item.x_get_str("type").ok() == Some("reasoning")
-										&& let Ok(encrypted) = item.x_get_str("encrypted_content")
-									{
-										thought_sigs.push(encrypted.to_string());
-									}
-								}
-								if !thought_sigs.is_empty() {
-									self.captured_data.thought_signatures = Some(thought_sigs);
-								}
-							}
+							self.capture_reasoning_output(&response.output);
 
 							let inter_stream_end = InterStreamEnd {
 								captured_usage: self.captured_data.usage.take(),
@@ -531,6 +595,7 @@ impl futures::Stream for OpenAIRespStreamer {
 							// they got (left as a string when they do not parse).
 							self.capture_tool_calls(&response.output);
 							self.capture_content_parts(&response.output);
+							self.capture_reasoning_output(&response.output);
 							let resp_id = response.id.clone();
 							let inter_stream_end = InterStreamEnd {
 								captured_usage: response.usage.map(Into::into),
@@ -539,7 +604,7 @@ impl futures::Stream for OpenAIRespStreamer {
 								captured_reasoning_content: self.captured_data.reasoning_content.take(),
 								captured_tool_calls: self.captured_data.tool_calls.take(),
 								captured_content_parts: self.captured_data.content_parts.take(),
-								captured_thought_signatures: None,
+								captured_thought_signatures: self.captured_data.thought_signatures.take(),
 								captured_thought_blocks: None,
 								captured_response_id: Some(resp_id),
 							};
@@ -568,6 +633,7 @@ impl futures::Stream for OpenAIRespStreamer {
 					}
 				}
 				Some(Err(err)) => {
+					self.done = true;
 					tracing::error!("Error: {}", err);
 					return Poll::Ready(Some(Err(Error::WebStream {
 						model_iden: self.options.model_iden.clone(),
@@ -578,6 +644,22 @@ impl futures::Stream for OpenAIRespStreamer {
 				None => {
 					if !self.done {
 						self.done = true;
+						// Some image endpoints close after their last preview. Preserve those bytes,
+						// but do not treat an interrupted text or tool stream as complete.
+						let image_only = !self.partial_image_items.is_empty()
+							&& self.text_parts_seen.is_empty()
+							&& self.streamed_reasoning_indexes.is_empty()
+							&& self.in_progress_tool_calls.is_empty();
+						if !self.saw_end_marker && !image_only {
+							return Poll::Ready(Some(Err(Error::StreamParse {
+								model_iden: self.options.model_iden.clone(),
+								serde_error: serde::de::Error::custom(
+									"stream ended before a terminal event (response.completed, response.failed, response.incomplete or error)",
+								),
+							})));
+						}
+						// No terminal frame to read the output from, so keep the tool calls that streamed.
+						self.capture_tool_calls(&[]);
 						self.capture_content_parts(&[]);
 						let inter_stream_end = InterStreamEnd {
 							captured_usage: self.captured_data.usage.take(),
@@ -585,10 +667,8 @@ impl futures::Stream for OpenAIRespStreamer {
 							captured_text_content: self.captured_data.content.take(),
 							captured_reasoning_content: self.captured_data.reasoning_content.take(),
 							captured_tool_calls: self.captured_data.tool_calls.take(),
-							// The provider closed the stream without a terminal event; still hand
-							// back any partial image bytes seen so far rather than dropping them.
 							captured_content_parts: self.captured_data.content_parts.take(),
-							captured_thought_signatures: None,
+							captured_thought_signatures: self.captured_data.thought_signatures.take(),
 							captured_thought_blocks: None,
 							captured_response_id: None,
 						};
@@ -604,6 +684,13 @@ impl futures::Stream for OpenAIRespStreamer {
 }
 
 // region:    --- Support
+
+/// The `type` of a raw frame, when it is one of the events that end a Responses stream.
+fn terminal_frame_type(data: &str) -> Option<String> {
+	let value: Value = serde_json::from_str(data).ok()?;
+	let typ = value.get("type").and_then(Value::as_str)?;
+	matches!(typ, "response.completed" | "response.failed" | "response.incomplete").then(|| typ.to_string())
+}
 
 fn tool_call_from_item(item: &Value, arguments: String) -> ToolCall {
 	ToolCall {

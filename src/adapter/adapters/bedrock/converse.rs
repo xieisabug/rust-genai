@@ -7,7 +7,7 @@
 use crate::adapter::adapters::anthropic::{AnthropicAdapter, AnthropicModel, insert_anthropic_reasoning};
 use crate::chat::{
 	Binary, BinarySource, ChatOptionsSet, ChatRequest, ChatResponse, ChatRole, ContentPart, MessageContent,
-	ReasoningEffort, StopReason, Tool, ToolCall, ToolName, Usage,
+	ReasoningEffort, StopReason, Tool, ToolCall, ToolChoice, ToolName, Usage,
 };
 use crate::webc::WebResponse;
 use crate::{Error, ModelIden, Result};
@@ -55,6 +55,8 @@ pub(super) fn build_converse_payload(
 	options_set: ChatOptionsSet<'_, '_>,
 ) -> Result<Value> {
 	let (_, model_name) = model_iden.model_name.namespace_and_name();
+	let (suffix_effort, model_name) = ReasoningEffort::from_model_name(model_name);
+	let reasoning_effort = options_set.reasoning_effort().or(suffix_effort.as_ref());
 	let publisher = BedrockPublisher::from_model_id(model_name);
 
 	let ConverseRequestParts {
@@ -71,7 +73,11 @@ pub(super) fn build_converse_payload(
 
 	// -- Tools (before messages)
 	if let Some(tools) = tools {
-		payload.x_insert("toolConfig", json!({ "tools": tools }))?;
+		let mut tool_config = json!({ "tools": tools });
+		if let Some(tool_choice) = converse_tool_choice(options_set.tool_choice()) {
+			tool_config.x_insert("toolChoice", tool_choice)?;
+		}
+		payload.x_insert("toolConfig", tool_config)?;
 	}
 
 	// -- Messages (after tools)
@@ -79,7 +85,14 @@ pub(super) fn build_converse_payload(
 
 	// inferenceConfig
 	let mut inference: Map<String, Value> = Map::new();
-	if nova_high_effort(publisher, options_set.reasoning_effort()) {
+	// Apply Nova's compatibility guard whenever the effective effort maps to high, including
+	// when it comes from a model-name suffix. This avoids a Bedrock validation error without
+	// imposing an adapter-side token cap. Stop sequences remain independent of this guard.
+	let is_nova_high_effort = nova_high_effort(publisher, reasoning_effort);
+	if let Some(max_tokens) = resolve_max_tokens(&options_set, publisher, model_name, is_nova_high_effort) {
+		inference.insert("maxTokens".to_string(), json!(max_tokens));
+	}
+	if is_nova_high_effort {
 		// Nova rejects maxTokens, temperature and topP alongside high reasoning effort.
 		if options_set.max_tokens().is_some() || options_set.temperature().is_some() || options_set.top_p().is_some() {
 			warn!(
@@ -87,13 +100,24 @@ pub(super) fn build_converse_payload(
 			);
 		}
 	} else {
-		let max_tokens = resolve_max_tokens(model_name, &options_set);
-		inference.insert("maxTokens".to_string(), json!(max_tokens));
-		if let Some(temperature) = options_set.temperature() {
-			inference.insert("temperature".to_string(), json!(temperature));
-		}
-		if let Some(top_p) = options_set.top_p() {
-			inference.insert("topP".to_string(), json!(top_p));
+		// Some Anthropic models only accept default sampling values and answer temperature / topP with a 400.
+		let supports_sampling = match publisher {
+			BedrockPublisher::Anthropic => {
+				AnthropicModel::parse(anthropic_model_name(model_name))
+					.capabilities()
+					.supports_sampling_params
+			}
+			_ => true,
+		};
+		if supports_sampling {
+			if let Some(temperature) = options_set.temperature() {
+				inference.insert("temperature".to_string(), json!(temperature));
+			}
+			if let Some(top_p) = options_set.top_p() {
+				inference.insert("topP".to_string(), json!(top_p));
+			}
+		} else if options_set.temperature().is_some() || options_set.top_p().is_some() {
+			warn!("Bedrock '{model_name}': temperature and top_p are not supported by this model and were not sent");
 		}
 	}
 	if !options_set.stop_sequences().is_empty() {
@@ -104,17 +128,32 @@ pub(super) fn build_converse_payload(
 	}
 
 	// additionalModelRequestFields — publisher-specific (reasoning, etc.)
-	if let Some(effort) = options_set.reasoning_effort()
+	if let Some(effort) = reasoning_effort
 		&& let Some(additional) = publisher_additional_fields(
 			publisher,
 			model_name,
 			effort,
-			options_set.capture_reasoning_content().unwrap_or_default(),
+			options_set.include_reasoning().unwrap_or_default(),
 		)? {
 		payload.x_insert("additionalModelRequestFields", additional)?;
 	}
 
 	Ok(payload)
+}
+
+/// Map a genai `ToolChoice` to the Converse `toolConfig.toolChoice` union.
+/// DOC: <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ToolChoice.html>
+fn converse_tool_choice(tool_choice: Option<&ToolChoice>) -> Option<Value> {
+	match tool_choice? {
+		ToolChoice::Auto => Some(json!({ "auto": {} })),
+		ToolChoice::Required => Some(json!({ "any": {} })),
+		ToolChoice::Tool { name } => Some(json!({ "tool": { "name": name } })),
+		// Converse has no "none" member; the model default (auto) applies.
+		ToolChoice::None => {
+			warn!("Bedrock Converse: tool_choice 'none' is not supported and was not sent");
+			None
+		}
+	}
 }
 
 /// Parse a Converse JSON response into a genai `ChatResponse`.
@@ -200,6 +239,7 @@ pub(super) fn parse_converse_response(model_iden: ModelIden, web_response: WebRe
 		stop_reason,
 		usage,
 		captured_raw_body: None,
+		response_headers: None, // Set by the client exec_chat
 		response_id: None,
 	})
 }
@@ -250,19 +290,22 @@ pub(super) fn parse_usage(mut usage_value: Value) -> Usage {
 	}
 }
 
-fn resolve_max_tokens(model_name: &str, options_set: &ChatOptionsSet) -> u32 {
-	options_set.max_tokens().unwrap_or_else(|| {
-		// Conservative defaults by publisher; most Bedrock publishers require maxTokens in inferenceConfig.
-		match BedrockPublisher::from_model_id(model_name) {
-			BedrockPublisher::Anthropic => {
-				let capabilities = AnthropicModel::parse(anthropic_model_name(model_name)).capabilities();
-				AnthropicAdapter::resolve_max_tokens_for_capabilities(&capabilities, options_set)
-			}
-			BedrockPublisher::AmazonNova => 5000,
-			// Reasoning tokens count against the output budget.
-			BedrockPublisher::OpenAI => 16384,
-			BedrockPublisher::Other => 4096,
+fn resolve_max_tokens(
+	options_set: &ChatOptionsSet,
+	publisher: BedrockPublisher,
+	model_name: &str,
+	is_nova_high_effort: bool,
+) -> Option<u32> {
+	let max_tokens = options_set.max_tokens().filter(|_max_tokens| !is_nova_high_effort);
+	max_tokens.or_else(|| match publisher {
+		BedrockPublisher::Anthropic => {
+			let capabilities = AnthropicModel::parse(anthropic_model_name(model_name)).capabilities();
+			Some(AnthropicAdapter::resolve_max_tokens_for_capabilities(
+				&capabilities,
+				options_set,
+			))
 		}
+		_ => None,
 	})
 }
 
@@ -270,15 +313,13 @@ fn publisher_additional_fields(
 	publisher: BedrockPublisher,
 	model_name: &str,
 	effort: &ReasoningEffort,
-	capture_reasoning_content: bool,
+	include_reasoning: bool,
 ) -> Result<Option<Value>> {
 	let fields = match publisher {
-		BedrockPublisher::Anthropic => match effort {
-			// Bedrock rejects `thinking.type: disabled` (unlike the Anthropic API), so `Zero` sends
-			// nothing; models with thinking on by default (e.g., Opus 5) keep their default there.
-			ReasoningEffort::Zero => None,
-			effort => anthropic_reasoning_fields(anthropic_model_name(model_name), effort, capture_reasoning_content)?,
-		},
+		// Same fields as the Anthropic API, `Zero`'s per-model thinking opt-out included.
+		BedrockPublisher::Anthropic => {
+			anthropic_reasoning_fields(anthropic_model_name(model_name), effort, include_reasoning)?
+		}
 		BedrockPublisher::AmazonNova => {
 			// Nova 2 takes `reasoningConfig { type, maxReasoningEffort }` (required when enabled).
 			// Reasoning is off by default, so `Zero` sends nothing; Nova 1 and Titan (also `amazon.*`)
@@ -306,7 +347,7 @@ fn publisher_additional_fields(
 fn anthropic_reasoning_fields(
 	model_name: &str,
 	effort: &ReasoningEffort,
-	capture_reasoning_content: bool,
+	include_reasoning: bool,
 ) -> Result<Option<Value>> {
 	let capabilities = AnthropicModel::parse(model_name).capabilities();
 	let mut fields = json!({});
@@ -316,7 +357,7 @@ fn anthropic_reasoning_fields(
 		&mut output_config,
 		&capabilities,
 		effort,
-		capture_reasoning_content,
+		include_reasoning,
 	)?;
 	if !output_config.is_empty() {
 		fields.x_insert("output_config", Value::Object(output_config))?;
@@ -776,9 +817,101 @@ mod tests {
 			high_payload["additionalModelRequestFields"],
 			json!({ "thinking": { "type": "adaptive" }, "output_config": { "effort": "high" } })
 		);
-		assert_eq!(high_payload["inferenceConfig"]["maxTokens"], 128000);
-		// Opus 5 rejects `thinking.type: disabled`, so `Zero` sends no reasoning fields.
+		assert_eq!(high_payload["inferenceConfig"], json!({ "maxTokens": 128_000 }));
+		// Opus 5.5 can't turn thinking off and rejects `thinking.type: disabled`: no reasoning fields.
 		assert_eq!(zero_payload.get("additionalModelRequestFields"), None);
+		Ok(())
+	}
+
+	#[test]
+	fn test_bedrock_converse_build_converse_payload_anthropic_suffix() -> Result<()> {
+		// -- Setup & Fixtures
+		let model_id = "us.anthropic.claude-opus-5-5-xhigh";
+		let chat_req = || ChatRequest::new(vec![ChatMessage::user("hi")]);
+		let default_options = ChatOptions::default();
+		let explicit_options = ChatOptions::default().with_reasoning_effort(ReasoningEffort::Low);
+
+		// -- Exec
+		let suffix = payload_for(model_id, chat_req(), &default_options)?;
+		let explicit = payload_for(model_id, chat_req(), &explicit_options)?;
+
+		// -- Check
+		assert_eq!(
+			suffix["additionalModelRequestFields"],
+			json!({ "thinking": { "type": "adaptive" }, "output_config": { "effort": "xhigh" } })
+		);
+		assert_eq!(suffix["inferenceConfig"], json!({ "maxTokens": 128_000 }));
+		assert_eq!(
+			explicit["additionalModelRequestFields"]["output_config"]["effort"],
+			"low"
+		);
+		Ok(())
+	}
+
+	#[test]
+	fn test_bedrock_converse_build_converse_payload_nova_suffix() -> Result<()> {
+		// -- Setup & Fixtures
+		let model_id = "us.amazon.nova-2-lite-v1:0-high";
+		let chat_req = || ChatRequest::new(vec![ChatMessage::user("hi")]);
+		let sampling_options = ChatOptions::default().with_temperature(0.5);
+		let explicit_options = sampling_options.clone().with_reasoning_effort(ReasoningEffort::Zero);
+
+		// -- Exec
+		let suffix = payload_for(model_id, chat_req(), &sampling_options)?;
+		let explicit = payload_for(model_id, chat_req(), &explicit_options)?;
+
+		// -- Check
+		assert!(suffix.get("inferenceConfig").is_none());
+		assert_eq!(
+			suffix["additionalModelRequestFields"]["inferenceConfig"]["reasoningConfig"]["maxReasoningEffort"],
+			"high"
+		);
+		assert_eq!(explicit["inferenceConfig"], json!({ "temperature": 0.5 }));
+		assert!(explicit.get("additionalModelRequestFields").is_none());
+		Ok(())
+	}
+
+	#[test]
+	fn anthropic_zero_effort_sends_the_model_thinking_opt_out() -> Result<()> {
+		// -- Setup & Fixtures
+		let zero = ChatOptions::default().with_reasoning_effort(ReasoningEffort::Zero);
+
+		for (model, expected) in [
+			(
+				"us.anthropic.claude-opus-5",
+				Some(json!({ "thinking": { "type": "disabled" } })),
+			),
+			(
+				"us.anthropic.claude-haiku-5-5",
+				Some(json!({ "thinking": { "type": "disabled" } })),
+			),
+			(
+				"us.anthropic.claude-sonnet-5-5",
+				Some(json!({ "thinking": { "type": "between_tools" } })),
+			),
+			("us.anthropic.claude-sonnet-4-5-20250929-v1:0", None),
+		] {
+			// -- Exec
+			let payload = payload_for(model, ChatRequest::new(vec![ChatMessage::user("hi")]), &zero)?;
+
+			// -- Check
+			assert_eq!(
+				payload.get("additionalModelRequestFields"),
+				expected.as_ref(),
+				"{model}"
+			);
+		}
+
+		// A `-zero` model-name suffix resolves to the same opt-out.
+		let suffix = payload_for(
+			"us.anthropic.claude-opus-5-zero",
+			ChatRequest::new(vec![ChatMessage::user("hi")]),
+			&ChatOptions::default(),
+		)?;
+		assert_eq!(
+			suffix["additionalModelRequestFields"],
+			json!({ "thinking": { "type": "disabled" } })
+		);
 		Ok(())
 	}
 
@@ -826,10 +959,8 @@ mod tests {
 			medium["additionalModelRequestFields"],
 			json!({ "inferenceConfig": { "reasoningConfig": { "type": "enabled", "maxReasoningEffort": "medium" } } })
 		);
-		assert_eq!(
-			medium["inferenceConfig"],
-			json!({ "maxTokens": 5000, "temperature": 0.5 })
-		);
+		assert_eq!(medium["inferenceConfig"], json!({ "temperature": 0.5 }));
+		assert!(zero.get("inferenceConfig").is_none());
 		assert!(zero.get("additionalModelRequestFields").is_none());
 		Ok(())
 	}
@@ -852,6 +983,70 @@ mod tests {
 		assert_eq!(
 			payload["additionalModelRequestFields"]["inferenceConfig"]["reasoningConfig"]["maxReasoningEffort"],
 			"high"
+		);
+		Ok(())
+	}
+
+	#[test]
+	fn test_bedrock_converse_build_converse_payload_max_tokens_option_precedence() -> Result<()> {
+		// -- Setup & Fixtures
+		let model_iden = ModelIden::new(AdapterKind::BedrockApi, "us.amazon.nova-2-lite-v1:0-medium");
+		let chat_req = || ChatRequest::new(vec![ChatMessage::user("hi")]);
+		let client = ChatOptions::default().with_max_tokens(6000);
+		let per_call = ChatOptions::default().with_max_tokens(7000);
+		let options_set = ChatOptionsSet::default().with_client_options(Some(&client));
+
+		// -- Exec
+		let default = build_converse_payload(&model_iden, chat_req(), options_set.clone())?;
+		let override_payload =
+			build_converse_payload(&model_iden, chat_req(), options_set.with_chat_options(Some(&per_call)))?;
+
+		// -- Check
+		assert_eq!(default["inferenceConfig"], json!({ "maxTokens": 6000 }));
+		assert_eq!(override_payload["inferenceConfig"], json!({ "maxTokens": 7000 }));
+		Ok(())
+	}
+
+	#[test]
+	fn test_bedrock_converse_build_converse_payload_stop_sequences_without_max_tokens() -> Result<()> {
+		// -- Setup & Fixtures
+		let options = ChatOptions::default().with_stop_sequence("END");
+		let chat_req = || ChatRequest::new(vec![ChatMessage::user("hi")]);
+
+		// -- Exec & Check
+		for model_id in [
+			"us.amazon.nova-2-lite-v1:0-high",
+			"global.openai.gpt-5.6-terra",
+			"meta.llama3-1-70b-instruct-v1:0",
+		] {
+			let payload = payload_for(model_id, chat_req(), &options)?;
+			assert_eq!(
+				payload["inferenceConfig"],
+				json!({ "stopSequences": ["END"] }),
+				"{model_id}"
+			);
+		}
+		Ok(())
+	}
+
+	#[test]
+	fn anthropic_sampling_params_follow_model_capabilities() -> Result<()> {
+		// -- Setup & Fixtures
+		let options = ChatOptions::default()
+			.with_max_tokens(4000)
+			.with_temperature(0.5)
+			.with_top_p(0.9);
+		let chat_req = || ChatRequest::new(vec![ChatMessage::user("hi")]);
+
+		// -- Exec
+		let opus_4_7 = payload_for("global.anthropic.claude-opus-4-7", chat_req(), &options)?;
+		let sonnet_4_5 = payload_for("global.anthropic.claude-sonnet-4-5-20250929-v1:0", chat_req(), &options)?;
+
+		// -- Check
+		assert_eq!(opus_4_7["inferenceConfig"], json!({ "maxTokens": 4000 }));
+		assert_eq!(
+			sonnet_4_5["inferenceConfig"],
+			json!({ "maxTokens": 4000, "temperature": 0.5, "topP": 0.9 })
 		);
 		Ok(())
 	}
@@ -1011,7 +1206,48 @@ mod tests {
 			ChatRequest::new(vec![ChatMessage::user("hi")]),
 			&ChatOptions::default(),
 		)?;
-		assert_eq!(payload["inferenceConfig"]["maxTokens"], 64000);
+		assert_eq!(payload["inferenceConfig"], json!({ "maxTokens": 64_000 }));
+		Ok(())
+	}
+
+	#[test]
+	fn tool_choice_is_sent_in_tool_config() -> Result<()> {
+		// -- Setup & Fixtures
+		let model_id = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
+		let chat_req = || {
+			ChatRequest::new(vec![ChatMessage::user("weather in Paris?")])
+				.with_tools(vec![Tool::new("get_weather").with_description("Get the weather")])
+		};
+		let cases = [
+			(ToolChoice::Auto, Some(json!({ "auto": {} }))),
+			(ToolChoice::Required, Some(json!({ "any": {} }))),
+			(
+				ToolChoice::tool("get_weather"),
+				Some(json!({ "tool": { "name": "get_weather" } })),
+			),
+			// Converse has no "none" member, so nothing is sent.
+			(ToolChoice::None, None),
+		];
+
+		for (tool_choice, expected) in cases {
+			// -- Exec
+			let options = ChatOptions::default().with_tool_choice(tool_choice.clone());
+			let payload = payload_for(model_id, chat_req(), &options)?;
+
+			// -- Check
+			assert_eq!(
+				payload["toolConfig"].get("toolChoice"),
+				expected.as_ref(),
+				"tool_choice: {tool_choice:?}"
+			);
+			assert_eq!(payload["toolConfig"]["tools"][0]["toolSpec"]["name"], "get_weather");
+		}
+
+		// Without tools there is no toolConfig to carry the choice.
+		let options = ChatOptions::default().with_tool_choice(ToolChoice::Required);
+		let payload = payload_for(model_id, ChatRequest::new(vec![ChatMessage::user("hi")]), &options)?;
+		assert!(payload.get("toolConfig").is_none());
+
 		Ok(())
 	}
 

@@ -47,6 +47,9 @@ pub use super::zai::ZaiAdapter;
 // -- Omlx (OpenAI protocol with reasoning template extension)
 pub use super::omlx::OmlxAdapter;
 
+// -- Infer (OpenAI protocol, chat models only in the model list)
+pub use super::infer::InferAdapter;
+
 // -- Custom (the genai_n:: special adapter)
 pub use super::custom::CustomAdapter;
 
@@ -263,6 +266,91 @@ impl_pass_through_adapter!(
 	kind: AdapterKind::Cheapaimodel,
 	key_env: Some("CHEAPAIMODEL_API_KEY"),
 	endpoint: "https://api.cheapaimodel.ai/v1/",
+	delegate: OpenAIAdapter,
+	unsupported: [embeddings],
+);
+
+// -- Standard Compute
+pub struct StandardComputeAdapter;
+impl_pass_through_adapter!(
+	name: StandardComputeAdapter,
+	kind: AdapterKind::StandardCompute,
+	key_env: Some("STANDARDCOMPUTE_API_KEY"),
+	endpoint: "https://api.stdcmpt.com/v1/",
+	delegate: OpenAIAdapter,
+	unsupported: [embeddings],
+);
+
+// -- UberLLM
+pub struct UberLlmAdapter;
+impl_pass_through_adapter!(
+	name: UberLlmAdapter,
+	kind: AdapterKind::UberLlm,
+	key_env: Some("UBERLLM_API_KEY"),
+	endpoint: "https://api.uberllm.dev/v1/",
+	delegate: OpenAIAdapter,
+	unsupported: [embeddings],
+);
+
+// -- LLMTR
+pub struct LlmtrAdapter;
+impl_pass_through_adapter!(
+	name: LlmtrAdapter,
+	kind: AdapterKind::Llmtr,
+	key_env: Some("LLMTR_API_KEY"),
+	endpoint: "https://llmtr.com/v1/",
+	delegate: OpenAIAdapter,
+);
+
+// -- Morse
+pub struct MorseAdapter;
+impl_pass_through_adapter!(
+	name: MorseAdapter,
+	kind: AdapterKind::Morse,
+	key_env: Some("MORSE_API_KEY"),
+	endpoint: "https://inference.trymorse.ai/v1/",
+	delegate: OpenAIAdapter,
+	unsupported: [embeddings],
+);
+
+// -- Impact Relay
+pub struct ImpactRelayAdapter;
+impl_pass_through_adapter!(
+	name: ImpactRelayAdapter,
+	kind: AdapterKind::ImpactRelay,
+	key_env: Some("IMPACT_RELAY_API_KEY"),
+	endpoint: "https://api.impact-relay.com/v1/",
+	delegate: OpenAIAdapter,
+);
+
+// -- Atlara
+pub struct AtlaraAdapter;
+impl_pass_through_adapter!(
+	name: AtlaraAdapter,
+	kind: AdapterKind::Atlara,
+	key_env: Some("ATLARA_API_KEY"),
+	endpoint: "https://api.atlara.ai/v1/",
+	delegate: OpenAIAdapter,
+);
+
+// -- IteraCompute
+pub struct IteraComputeAdapter;
+impl_pass_through_adapter!(
+	name: IteraComputeAdapter,
+	kind: AdapterKind::IteraCompute,
+	key_env: Some("ITERACOMPUTE_API_KEY"),
+	endpoint: "https://api.iteracompute.com/v1/",
+	delegate: OpenAIAdapter,
+	unsupported: [embeddings],
+);
+
+// -- Kunavo
+pub struct KunavoAdapter;
+impl_pass_through_adapter!(
+	name: KunavoAdapter,
+	kind: AdapterKind::Kunavo,
+	key_env: Some("KUNAVO_API_KEY"),
+	endpoint: "https://api.kunavo.com/v1/",
 	delegate: OpenAIAdapter,
 	unsupported: [embeddings],
 );

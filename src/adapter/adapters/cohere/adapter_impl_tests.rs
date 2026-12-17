@@ -1,6 +1,6 @@
 use super::CohereAdapter;
 use crate::adapter::{Adapter, AdapterKind, ServiceType};
-use crate::chat::{ChatMessage, ChatOptionsSet, ChatRequest};
+use crate::chat::{ChatMessage, ChatOptions, ChatOptionsSet, ChatRequest};
 use crate::resolver::{AuthData, Endpoint};
 use crate::{ModelIden, ServiceTarget};
 use serde_json::json;
@@ -46,6 +46,28 @@ fn test_cohere_chat_history_entries_use_message_field() -> Result<()> {
 }
 
 #[test]
+fn test_cohere_chat_options_seed_is_sent() -> Result<()> {
+	let target = ServiceTarget {
+		model: ModelIden::new(AdapterKind::Cohere, "command-r-plus"),
+		auth: AuthData::from_single("test-key"),
+		endpoint: Endpoint::from_static("https://api.cohere.com/v1/"),
+	};
+	let options = ChatOptions::default().with_seed(42);
+	let chat_req = ChatRequest::new(vec![ChatMessage::user("Hello")]);
+
+	let web_req = CohereAdapter::to_web_request_data(
+		target,
+		ServiceType::Chat,
+		chat_req,
+		ChatOptionsSet::default().with_chat_options(Some(&options)),
+	)?;
+
+	assert_eq!(web_req.payload["seed"], 42);
+
+	Ok(())
+}
+
+#[test]
 fn test_cohere_single_message_has_no_chat_history() -> Result<()> {
 	let payload = chat_payload(ChatRequest::new(vec![ChatMessage::user("Hello")]))?;
 
@@ -53,21 +75,4 @@ fn test_cohere_single_message_has_no_chat_history() -> Result<()> {
 	assert!(payload.get("chat_history").is_none());
 
 	Ok(())
-}
-
-#[test]
-fn test_cohere_model_names_skip_deprecated_models() {
-	// Cohere's deprecations page lists these as deprecated (replacements are `command-r-08-2024`,
-	// `command-r-plus-08-2024` and `command-a-03-2025`).
-	for deprecated in ["command", "command-light", "command-r", "command-r-plus"] {
-		assert!(!super::MODELS.contains(&deprecated), "`{deprecated}` is deprecated");
-	}
-	for current in [
-		"command-a-03-2025",
-		"command-r-plus-08-2024",
-		"command-r-08-2024",
-		"command-r7b-12-2024",
-	] {
-		assert!(super::MODELS.contains(&current), "`{current}` should be listed");
-	}
 }

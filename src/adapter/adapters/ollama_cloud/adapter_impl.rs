@@ -83,7 +83,7 @@ impl Adapter for OllamaCloudAdapter {
 			"stream": stream,
 		});
 
-		if !options.as_object().unwrap().is_empty() {
+		if options.as_object().is_some_and(|o| !o.is_empty()) {
 			payload.x_insert("options", options)?;
 		}
 
@@ -97,6 +97,11 @@ impl Adapter for OllamaCloudAdapter {
 
 		if let Some(format) = chat_options.response_format() {
 			payload.x_insert("format", OllamaAdapter::response_format_to_format(format))?;
+		}
+
+		// -- Reasoning (`think`), same top-level body param as the local Ollama adapter
+		if let Some(reasoning_effort) = chat_options.reasoning_effort() {
+			payload.x_insert("think", OllamaAdapter::into_think_value(reasoning_effort))?;
 		}
 
 		let mut headers = Headers::default();

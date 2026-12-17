@@ -112,7 +112,7 @@ fn test_openai_resp_omits_stop_and_seed_the_responses_api_rejects() {
 		.with_top_p(0.3);
 	let options_set = ChatOptionsSet::default().with_chat_options(Some(&chat_options));
 	let target = ServiceTarget {
-		model: ModelIden::new(AdapterKind::OpenAIResp, "gpt-5-mini"),
+		model: ModelIden::new(AdapterKind::OpenAIResp, "gpt-4.1"),
 		auth: AuthData::from_single("test-key"),
 		endpoint: OpenAIRespAdapter::default_endpoint(AdapterKind::OpenAIResp),
 	};
@@ -434,6 +434,81 @@ fn test_openai_resp_gpt_5_6_responses_places_breakpoint_on_last_eligible_content
 }
 
 #[test]
+fn test_openai_resp_gpt_5_6_responses_places_breakpoint_on_a_tool_result() {
+	let target = ServiceTarget {
+		model: ModelIden::new(AdapterKind::OpenAIResp, "gpt-5.6"),
+		auth: AuthData::from_single("test-key"),
+		endpoint: OpenAIRespAdapter::default_endpoint(AdapterKind::OpenAIResp),
+	};
+	let calls = ChatMessage::assistant(vec![
+		ToolCall {
+			call_id: "call_1".to_string(),
+			fn_name: "get_weather".to_string(),
+			fn_arguments: json!({}),
+			thought_signatures: None,
+		},
+		ToolCall {
+			call_id: "call_2".to_string(),
+			fn_name: "get_weather".to_string(),
+			fn_arguments: json!({}),
+			thought_signatures: None,
+		},
+	]);
+	let results = ChatMessage::from(vec![
+		ToolResponse::new("call_1", "sunny"),
+		ToolResponse::new("call_2", "rainy"),
+	])
+	.with_options(CacheControl::Ephemeral);
+	let chat_req = ChatRequest::new(vec![ChatMessage::user("hello"), calls, results]);
+
+	let web_req =
+		OpenAIRespAdapter::to_web_request_data(target, ServiceType::Chat, chat_req, ChatOptionsSet::default())
+			.expect("to_web_request_data should succeed");
+
+	assert_eq!(web_req.payload["prompt_cache_options"]["mode"], "explicit");
+	let input = web_req.payload["input"].as_array().expect("input should be an array");
+	let outputs: Vec<&Value> = input.iter().filter(|item| item["type"] == "function_call_output").collect();
+	assert_eq!(outputs.len(), 2);
+	// The message's last result carries the breakpoint, as an `input_text` block.
+	assert_eq!(outputs[0]["output"], "sunny");
+	assert_eq!(
+		outputs[1]["output"],
+		json!([{ "type": "input_text", "text": "rainy", "prompt_cache_breakpoint": { "mode": "explicit" } }])
+	);
+}
+
+#[test]
+fn test_openai_resp_gpt_5_6_responses_leaves_a_tool_result_without_cache_control_a_string() {
+	let target = ServiceTarget {
+		model: ModelIden::new(AdapterKind::OpenAIResp, "gpt-5.6"),
+		auth: AuthData::from_single("test-key"),
+		endpoint: OpenAIRespAdapter::default_endpoint(AdapterKind::OpenAIResp),
+	};
+	let calls = ChatMessage::assistant(vec![ToolCall {
+		call_id: "call_1".to_string(),
+		fn_name: "get_weather".to_string(),
+		fn_arguments: json!({}),
+		thought_signatures: None,
+	}]);
+	let chat_req = ChatRequest::new(vec![
+		ChatMessage::user("hello").with_options(CacheControl::Ephemeral),
+		calls,
+		ChatMessage::from(ToolResponse::new("call_1", "sunny")),
+	]);
+
+	let web_req =
+		OpenAIRespAdapter::to_web_request_data(target, ServiceType::Chat, chat_req, ChatOptionsSet::default())
+			.expect("to_web_request_data should succeed");
+
+	let input = web_req.payload["input"].as_array().expect("input should be an array");
+	let output = input
+		.iter()
+		.find(|item| item["type"] == "function_call_output")
+		.expect("a function_call_output item");
+	assert_eq!(output["output"], "sunny");
+}
+
+#[test]
 fn test_openai_resp_gpt_5_6_responses_ignores_tool_cache_control() {
 	let target = ServiceTarget {
 		model: ModelIden::new(AdapterKind::OpenAIResp, "gpt-5.6"),
@@ -689,4 +764,49 @@ fn test_openai_resp_explicit_ttl_rejects_unsupported_value() {
 		target, ServiceType::Chat, ChatRequest::from_user("hello"), options_set,
 	);
 	assert!(matches!(result, Err(Error::PromptCacheTtlParsing { actual }) if actual == "24h"));
+}
+
+fn resp_payload(model: &str, options: ChatOptions) -> Value {
+	let target = ServiceTarget {
+		model: ModelIden::new(AdapterKind::OpenAIResp, model),
+		auth: AuthData::from_single("test-key"),
+		endpoint: OpenAIRespAdapter::default_endpoint(AdapterKind::OpenAIResp),
+	};
+	let options_set = ChatOptionsSet::default().with_chat_options(Some(&options));
+	OpenAIRespAdapter::to_web_request_data(target, ServiceType::Chat, ChatRequest::from_user("hello"), options_set)
+		.expect("payload should build")
+		.payload
+}
+
+#[test]
+fn test_openai_resp_reasoning_models_omit_sampling_params() {
+	for model in ["o3", "o4-mini", "gpt-5", "gpt-5-mini"] {
+		let payload = resp_payload(model, ChatOptions::default().with_temperature(0.5).with_top_p(0.9));
+		assert!(payload.get("temperature").is_none(), "temperature sent to {model}");
+		assert!(payload.get("top_p").is_none(), "top_p sent to {model}");
+	}
+}
+
+#[test]
+fn test_openai_resp_non_reasoning_models_keep_sampling_params() {
+	for model in ["gpt-4o", "gpt-4.1", "gpt-5-chat-latest", "gpt-5.6", "gpt-6-luna", "gpt-6-astra"] {
+		let payload = resp_payload(model, ChatOptions::default().with_temperature(0.5).with_top_p(0.9));
+		assert_eq!(payload["temperature"], 0.5, "temperature for {model}");
+		assert_eq!(payload["top_p"], 0.9, "top_p for {model}");
+	}
+}
+
+#[test]
+fn test_openai_resp_include_reasoning_opts_into_summary_and_encrypted_content() {
+	let default_payload = resp_payload("gpt-5", ChatOptions::default());
+	assert!(default_payload.get("reasoning").is_none());
+	assert!(default_payload.get("include").is_none());
+
+	let accumulate_only_payload = resp_payload("gpt-5", ChatOptions::default().with_stream_accumulation(true));
+	assert!(accumulate_only_payload.get("reasoning").is_none());
+	assert!(accumulate_only_payload.get("include").is_none());
+
+	let include_payload = resp_payload("gpt-5", ChatOptions::default().with_include_reasoning(true));
+	assert_eq!(include_payload["reasoning"]["summary"], "detailed");
+	assert_eq!(include_payload["include"], json!(["reasoning.encrypted_content"]));
 }

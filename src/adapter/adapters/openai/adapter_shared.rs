@@ -1,5 +1,6 @@
 //! This is support implementation of the OpenAI Adapter which can also be called by other OpenAI Adapter Variants
 
+use super::OpenAIModel;
 use super::cache_policy::{
 	OpenAiPromptCachePolicy, OpenAiProtocol, openai_prompt_cache_policy, requires_explicit_cache,
 };
@@ -18,6 +19,39 @@ use serde_json::{Value, json};
 use tracing::error;
 use tracing::warn;
 use value_ext::JsonValueExt;
+
+/// Reasoning models answer `temperature`, `top_p` (and, on Chat Completions, `stop`) with an HTTP 400.
+///
+/// - o-series (`o1`, `o3`, `o4-*`) and the original `gpt-5` family always reject them.
+/// - Versioned families (`gpt-5.1`+, `gpt-6*`) default to no reasoning, and accept them
+///   unless a non-`Zero` reasoning effort is requested.
+/// - `gpt-5-chat*` is a non-reasoning model and accepts them.
+///
+/// Only applies to the official OpenAI adapters; other OpenAI-compatible providers are untouched.
+pub(in crate::adapter::adapters) fn openai_rejects_sampling_params(
+	adapter_kind: AdapterKind,
+	model_name: &str,
+	reasoning_effort: Option<&ReasoningEffort>,
+) -> bool {
+	if !matches!(adapter_kind, AdapterKind::OpenAI | AdapterKind::OpenAIResp) {
+		return false;
+	}
+	if model_name.contains("-chat") {
+		return false;
+	}
+	let model = OpenAIModel::from(model_name);
+	match model.family() {
+		Some("o1" | "o3" | "o4") => true,
+		// Original `gpt-5` family (`gpt-5`, `gpt-5-mini`, ...): always reasoning.
+		Some("gpt") if model.version_str() == Some("5") => true,
+		// Versioned `gpt-5.N` / `gpt-6*`: default to no reasoning, so they accept the params
+		// unless a non-`Zero` reasoning effort is requested.
+		Some("gpt") if model.version().is_some_and(|v| v >= 5.0) => {
+			reasoning_effort.is_some_and(|e| !matches!(e, ReasoningEffort::Zero))
+		}
+		_ => false,
+	}
+}
 
 fn insert_openai_reasoning_effort(payload: &mut Value, effort: &ReasoningEffort) -> Result<()> {
 	let keyword = match effort {
@@ -197,16 +231,27 @@ impl OpenAIAdapter {
 		}
 
 		// -- Add supported ChatOptions
-		if stream & options_set.capture_usage().unwrap_or(false) {
+		if stream && options_set.include_usage().unwrap_or(false) {
 			payload.x_insert("stream_options", json!({"include_usage": true}))?;
 		}
 
+		let sampling_rejected =
+			openai_rejects_sampling_params(model.adapter_kind, model_name, reasoning_effort.as_ref());
+
 		if let Some(temperature) = options_set.temperature() {
-			payload.x_insert("temperature", temperature)?;
+			if sampling_rejected {
+				warn!("temperature is not supported by '{model_name}' and was not sent");
+			} else {
+				payload.x_insert("temperature", temperature)?;
+			}
 		}
 
 		if !options_set.stop_sequences().is_empty() {
-			payload.x_insert("stop", options_set.stop_sequences())?;
+			if sampling_rejected {
+				warn!("stop sequences are not supported by '{model_name}' and were not sent");
+			} else {
+				payload.x_insert("stop", options_set.stop_sequences())?;
+			}
 		}
 
 		// GPT-5.x, GPT-6.x and o-series models require "max_completion_tokens" instead of "max_tokens"
@@ -228,7 +273,11 @@ impl OpenAIAdapter {
 			payload.x_insert(max_tokens_key, max_tokens)?;
 		}
 		if let Some(top_p) = options_set.top_p() {
-			payload.x_insert("top_p", top_p)?;
+			if sampling_rejected {
+				warn!("top_p is not supported by '{model_name}' and was not sent");
+			} else {
+				payload.x_insert("top_p", top_p)?;
+			}
 		}
 		if let Some(seed) = options_set.seed() {
 			// Mistral names it `random_seed` and 422s on an unknown `seed`.
@@ -524,14 +573,24 @@ impl OpenAIAdapter {
 
 				// Tool - For now, support only tool responses
 				ChatRole::Tool => {
+					let mut last_response = None;
 					for part in msg.content {
 						if let ContentPart::ToolResponse(tool_response) = part {
+							last_response = Some(messages.len());
 							messages.push(json!({
 								"role": "tool",
 								"content": tool_response.content,
 								"tool_call_id": tool_response.call_id,
 							}))
 						}
+					}
+					// A string content can't carry a breakpoint: the message's last response
+					// goes as one `text` block, which can.
+					if cache_controlled && let Some(at) = last_response {
+						let content = messages[at]["content"].take();
+						let mut values = vec![json!({"type": "text", "text": content})];
+						apply_chat_cache_breakpoint(model_iden, &mut values, "message")?;
+						messages[at]["content"] = Value::Array(values);
 					}
 
 					// TODO: Probably need to trace/warn that this will be ignored
@@ -583,7 +642,7 @@ impl OpenAIAdapter {
 			.unwrap_or_default();
 
 		// -- Exec request
-		let mut res = web_client
+		let res = web_client
 			.do_get(&url, &headers)
 			.await
 			.map_err(|webc_error| Error::WebAdapterCall {
@@ -591,11 +650,20 @@ impl OpenAIAdapter {
 				webc_error,
 			})?;
 
-		// -- Format result
+		Self::parse_model_names(kind, res.body)
+	}
+
+	fn parse_model_names(kind: AdapterKind, mut body: Value) -> Result<Vec<String>> {
 		let mut models: Vec<String> = Vec::new();
 
-		if let Value::Array(models_value) = res.body.x_take("data")? {
+		if let Value::Array(models_value) = body.x_take("data")? {
 			for mut model in models_value {
+				// Kunavo's catalog mixes chat, image, video and audio models.
+				if matches!(kind, AdapterKind::Kunavo)
+					&& model.pointer("/kunavo/endpoint").and_then(Value::as_str) != Some("chat")
+				{
+					continue;
+				}
 				let model_name: String = model.x_take("id")?;
 				models.push(model_name);
 			}

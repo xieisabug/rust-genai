@@ -25,7 +25,7 @@ pub enum AdapterKind {
 
 	/// Gemini Interactions API.
 	///
-	/// Reachable via the `gemini_ix::` namespace (or `gemini_interactions::`), and the default adapter for `gemini-4-argon` models.
+	/// Reachable via the `gemini_ix::` namespace (or `gemini_interactions::`), and the default adapter for `gemini-4` models.
 	GeminiIx,
 
 	/// Anthopric native protocol as well
@@ -164,6 +164,50 @@ pub enum AdapterKind {
 	/// Uses `CHEAPAIMODEL_API_KEY`. Embeddings are not supported.
 	Cheapaimodel,
 
+	/// Standard Compute: OpenAI-compatible routing gateway, selected via the `standardcompute::` namespace.
+	/// Example: `standardcompute::StandardCompute` (routed) or a pinned id such as `standardcompute::deepseek/deepseek-v4-pro`.
+	/// Website: <https://standardcompute.com>. Uses `STANDARDCOMPUTE_API_KEY`. Embeddings are not supported.
+	StandardCompute,
+
+	/// UberLLM: OpenAI-compatible gateway for models from many labs, selected via the `uberllm::` namespace.
+	/// Example: `uberllm::deepseek/deepseek-v4-flash`. Website: <https://uberllm.dev>.
+	/// Uses `UBERLLM_API_KEY`. Embeddings are not supported.
+	UberLlm,
+
+	/// LLMTR: OpenAI-compatible gateway for models from many labs, selected via the `llmtr::` namespace.
+	/// Example: `llmtr::qwen/qwen3.8-27b-free`. Website: <https://llmtr.com>.
+	/// Uses `LLMTR_API_KEY`.
+	Llmtr,
+
+	/// Morse: private OpenAI-compatible inference for open-weight models (DeepSeek, GLM, Qwen, Kimi and others),
+	/// selected via the `morse::` namespace. Example: `morse::deepseek/deepseek-v4.1-flash`. Website: <https://trymorse.ai/inference>.
+	/// Uses `MORSE_API_KEY`. Embeddings are not supported.
+	Morse,
+
+	/// Impact Relay: OpenAI-compatible gateway for models from many labs, selected via the `impact_relay::` namespace.
+	/// Example: `impact_relay::qwen3.8-27b-free`. Website: <https://impact-relay.com>.
+	/// Uses `IMPACT_RELAY_API_KEY`.
+	ImpactRelay,
+	/// Atlara: local-first, OpenAI-compatible AI API, selected via the `atlara::` namespace.
+	/// Example: `atlara::DeepSeek-V4.1-Flash`. Website: <https://atlara.ai>.
+	/// Uses `ATLARA_API_KEY`.
+	Atlara,
+
+	/// IteraCompute: OpenAI-compatible multi-model gateway, selected via the `iteracompute::` namespace.
+	/// Example: `iteracompute::deepseek/deepseek-v4.1-flash`. Website: <https://iteracompute.com>.
+	/// Uses `ITERACOMPUTE_API_KEY`. Embeddings are not supported.
+	IteraCompute,
+
+	/// Infer: OpenAI-compatible API for GPT, Claude, Gemini and Grok models, selected via the `infer::` namespace.
+	/// The suffix on each model id picks the route: `:low-cost`, `:balanced`, `:stable` or `:official`.
+	/// Example: `infer::infer/gpt-6.2-sol:low-cost`. Website: <https://infer.flow7.org>.
+	/// Uses `INFER_API_KEY`. Embeddings are not supported.
+	Infer,
+
+	/// Kunavo via OpenAI-compatible Chat Completions, e.g. `kunavo::claude-haiku-4-5`.
+	/// Uses [`KUNAVO_API_KEY`](https://kunavo.com/docs/authentication). This adapter supports chat only.
+	Kunavo,
+
 	/// For MiniMax (Anthropic-compatible protocol)
 	MiniMax,
 
@@ -219,6 +263,15 @@ adapter_kind_str_maps! {
 	Runcrate           => "Runcrate",           "runcrate",            adapters::all_adapters::RuncrateAdapter;
 	CloudGpu           => "CloudGpu",           "cloudgpu",            adapters::all_adapters::CloudGpuAdapter;
 	Cheapaimodel       => "Cheapaimodel",       "cheapaimodel",        adapters::all_adapters::CheapaimodelAdapter;
+	StandardCompute    => "StandardCompute",    "standardcompute",     adapters::all_adapters::StandardComputeAdapter;
+	UberLlm            => "UberLlm",            "uberllm",             adapters::all_adapters::UberLlmAdapter;
+	Llmtr              => "Llmtr",              "llmtr",               adapters::all_adapters::LlmtrAdapter;
+	Morse              => "Morse",              "morse",               adapters::all_adapters::MorseAdapter;
+	ImpactRelay        => "ImpactRelay",        "impact_relay",        adapters::all_adapters::ImpactRelayAdapter;
+	Atlara             => "Atlara",             "atlara",              adapters::all_adapters::AtlaraAdapter;
+	IteraCompute       => "IteraCompute",       "iteracompute",        adapters::all_adapters::IteraComputeAdapter;
+	Infer              => "Infer",              "infer",               adapters::all_adapters::InferAdapter;
+	Kunavo             => "Kunavo",             "kunavo",              adapters::all_adapters::KunavoAdapter;
 	MiniMax            => "MiniMax",            "minimax",             adapters::all_adapters::MiniMaxAdapter;
 }
 
@@ -240,7 +293,7 @@ impl AdapterKind {
 	///  - Zhipu      - starts_with "glm"
 	///  - Cohere     - starts_with "command"
 	///  - Ollama     - For anything else
-	///  - GeminiIx   - starts_with "gemini-4-argon"
+	///  - GeminiIx   - starts_with "gemini-4"
 	///
 	/// Other Some adapters have to have model name namespaced to be used,
 	/// - e.g., for together.ai `together::meta-llama/Llama-3-8b-chat-hf`
@@ -277,7 +330,7 @@ impl AdapterKind {
 			} else {
 				Ok(Self::OpenAI)
 			}
-		} else if model.starts_with("gemini-4-argon") {
+		} else if model.starts_with("gemini-4") {
 			Ok(Self::GeminiIx)
 		} else if model.starts_with("gemini") {
 			Ok(Self::Gemini)
@@ -406,6 +459,33 @@ mod tests {
 		assert_eq!(
 			AdapterKind::from_model("anthropic::claude-sonnet-4-5")?,
 			AdapterKind::Anthropic
+		);
+
+		Ok(())
+	}
+
+	#[test]
+	fn test_adapter_kind_from_model_gemini_4_routes_to_gemini_ix() -> Result<()> {
+		// -- Exec & Check
+		assert_eq!(AdapterKind::from_model("gemini-4-argon")?, AdapterKind::GeminiIx);
+		assert_eq!(AdapterKind::from_model("gemini-4-argon")?, AdapterKind::GeminiIx);
+		assert_eq!(AdapterKind::from_model("gemini-4-carbon")?, AdapterKind::GeminiIx);
+		assert_eq!(
+			AdapterKind::from_model("gemini-4-argon-2026-01-01")?,
+			AdapterKind::GeminiIx
+		);
+		assert_eq!(AdapterKind::from_model("gemini-4-flash")?, AdapterKind::GeminiIx);
+		assert_eq!(AdapterKind::from_model("gemini-4")?, AdapterKind::GeminiIx);
+
+		// Older generations still route to the native Gemini adapter
+		assert_eq!(AdapterKind::from_model("gemini-3-flash-preview")?, AdapterKind::Gemini);
+		assert_eq!(AdapterKind::from_model("gemini-2.5-pro")?, AdapterKind::Gemini);
+
+		// Explicit namespaces still win over the model prefix mapping
+		assert_eq!(AdapterKind::from_model("gemini::gemini-4-flash")?, AdapterKind::Gemini);
+		assert_eq!(
+			AdapterKind::from_model("gemini_ix::gemini-4-flash")?,
+			AdapterKind::GeminiIx
 		);
 
 		Ok(())

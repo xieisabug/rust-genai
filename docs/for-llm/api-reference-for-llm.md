@@ -32,7 +32,7 @@ genai (crate root / lib.rs)
 - **ProviderConfig**: Provider-level endpoint/auth overrides for adapter-wide operations such as model listing. Since v0.6.0.
 - **Resolvers**: User hooks to customize model mapping, authentication, and service endpoints.
 - **Bound Adapter**: Optional `Client`/`ClientBuilder` adapter constraint. Since v0.6.0. When set, bare model names route through the bound adapter instead of heuristic inference. Explicit mismatched namespaces or mismatched `ModelIden` values return `AdapterKindMismatch`.
-- **AdapterKind**: Supported providers (updated in v0.6.x; custom added in v0.7.0-beta): `openai`, `openai_resp`, `anthropic`, `gemini`, `ollama`, `ollama_cloud`, `vertex`, `bedrock_api`, `bedrock_sigv4`, `github_copilot`, `opencode_go`, `groq`, `together`, `fireworks`,  `cohere`, `nebius`, `mimo`, `deepseek`, `minimax`, `mistral`, `zai`, `zai_coding`, `bigmodel`, `aliyun`, `qwen_cloud`, `baidu`, `moonshot`, `atlascloud`, `aihubmix`, `open_router`, `requesty`, `api_route`, `heabsy`, `runcrate`, `cloudgpu`, `cheapaimodel`, `custom`, `xai`.
+- **AdapterKind**: Supported providers (updated in v0.6.x; custom added in v0.7.0-beta): `openai`, `openai_resp`, `anthropic`, `gemini`, `ollama`, `ollama_cloud`, `vertex`, `bedrock_api`, `bedrock_sigv4`, `github_copilot`, `opencode_go`, `groq`, `together`, `fireworks`,  `cohere`, `nebius`, `mimo`, `deepseek`, `minimax`, `mistral`, `zai`, `zai_coding`, `bigmodel`, `aliyun`, `qwen_cloud`, `baidu`, `moonshot`, `atlascloud`, `aihubmix`, `open_router`, `requesty`, `api_route`, `heabsy`, `runcrate`, `cloudgpu`, `cheapaimodel`, `standardcompute`, `uberllm`, `llmtr`, `morse`, `impact_relay`, `atlara`, `kunavo`, `custom`, `xai`.
   - `github_copilot` (since v0.6.0) is a GitHub Models gateway with multi-publisher namespaced models such as `github_copilot::openai/gpt-4.1-mini`, `github_copilot::anthropic/claude-sonnet-4-6`, and `github_copilot::google/gemini-2.5-pro`.
   - `ollama_cloud` (since v0.6.0) is the hosted Ollama Cloud service (`ollama.com`). It uses the same native Ollama protocol as the local `ollama` adapter but authenticates with `Authorization: Bearer $OLLAMA_API_KEY`. Use via the `ollama_cloud::model_name` namespace, for example, `ollama_cloud::gemma3:4b`.
   - `vertex` (since v0.6.0) is Google Vertex AI Model Garden routing for Gemini and Anthropic models via the `vertex::` namespace.
@@ -46,6 +46,14 @@ genai (crate root / lib.rs)
   - `runcrate` is the [Runcrate](https://www.runcrate.ai/?utm_source=rust-genai&utm_medium=directory&utm_campaign=gpu_pricing) OpenAI-compatible inference API for open models. Uses `RUNCRATE_API_KEY` and endpoint `https://api.runcrate.ai/v1/`. Select it explicitly with `runcrate::deepseek-ai/DeepSeek-V4.1-Flash`; the `vendor/model` ID is preserved. Chat and embeddings.
   - `cloudgpu` is the [CloudGPU](https://cloudgpu.app/api/docs?utm_source=github&utm_medium=referral&utm_campaign=202611_seg06_indiedev&utm_content=github_rust_genai_adapter) OpenAI-compatible inference API for open models. Uses `CLOUDGPU_API_KEY` and endpoint `https://cloudgpu.app/v1/`. Select it explicitly with `cloudgpu::deepseek-v4.1-flash`; the model ID is preserved. Embeddings are not supported.
   - `cheapaimodel` is the [cheapaimodel](https://cheapaimodel.ai) OpenAI-compatible, pay-per-token gateway for open-weight models (DeepSeek, GLM, Kimi) and Grok. Uses `CHEAPAIMODEL_API_KEY` and endpoint `https://api.cheapaimodel.ai/v1/`. Select it explicitly with `cheapaimodel::deepseek-v4-1-flash`; the model ID is preserved. Embeddings are not supported.
+  - `standardcompute` is the [Standard Compute](https://standardcompute.com) OpenAI-compatible routing gateway. Uses `STANDARDCOMPUTE_API_KEY` and endpoint `https://api.stdcmpt.com/v1/`. Select it explicitly with `standardcompute::StandardCompute`, which routes each request to the cheapest enabled model that can handle it, with automatic fallback; pinned model IDs such as `standardcompute::deepseek/deepseek-v4-pro` (listed at `GET https://api.stdcmpt.com/v1/models`) are preserved. Embeddings are not supported.
+  - `uberllm` is the [UberLLM](https://uberllm.dev) OpenAI-compatible gateway: one API key for text models from many labs (DeepSeek, Claude, GPT, Gemini, Kimi, Qwen and others). Uses `UBERLLM_API_KEY` and endpoint `https://api.uberllm.dev/v1/`. Select it explicitly with `uberllm::deepseek/deepseek-v4-flash`; the `vendor/model` ID is preserved. Embeddings are not supported.
+  - `llmtr` is the [LLMTR](https://llmtr.com) OpenAI-compatible gateway. Uses `LLMTR_API_KEY` and endpoint `https://llmtr.com/v1/`. Select it explicitly with `llmtr::qwen/qwen3.8-27b-free`; the `vendor/model` ID is preserved.
+  - `morse` is the [Morse](https://trymorse.ai/inference) OpenAI-compatible inference API for open-weight models (DeepSeek, GLM, Qwen, Kimi, Gemma and others), with zero data retention on every model. Uses `MORSE_API_KEY` and endpoint `https://inference.trymorse.ai/v1/`. Select it explicitly with `morse::deepseek/deepseek-v4.1-flash`; the `vendor/model` ID is preserved. Embeddings are not supported.
+  - `impact_relay` is the [Impact Relay](https://impact-relay.com) OpenAI-compatible gateway. Uses `IMPACT_RELAY_API_KEY` and endpoint `https://api.impact-relay.com/v1/`. Select it explicitly with `impact_relay::qwen3.8-27b-free`; the model ID is preserved.
+  - `atlara` is the [Atlara](https://atlara.ai) local-first, OpenAI-compatible AI API: the Atlara desktop app runs open models on your own computer, and the same API serves them in the cloud. Uses `ATLARA_API_KEY` and endpoint `https://api.atlara.ai/v1/`. Select it explicitly with `atlara::DeepSeek-V4.1-Flash`; the model ID is preserved (IDs are case-sensitive).
+  - `kunavo` uses [Kunavo Chat Completions](https://kunavo.com/docs/chat) at `https://api.kunavo.com/v1/` with `KUNAVO_API_KEY`. The adapter supports chat only. `all_model_names` returns IDs marked `kunavo.endpoint == "chat"` in `GET /models`.
+  - `infer` is the [Infer](https://infer.flow7.org) OpenAI-compatible API for GPT, Claude, Gemini and Grok models. Uses `INFER_API_KEY` and endpoint `https://infer.flow7.org/v1/`. Select it explicitly with `infer::infer/gpt-6.2-sol:low-cost`; the `infer/model:route` ID is preserved, and its suffix picks the route (`:low-cost`, `:balanced` and `:stable` are discounted routes, `:official` is the lab's own API). `all_model_names` lists chat models only (the generation models in `GET /models` are left out). Embeddings are not supported.
   - `baidu` (since v0.6.0) is Baidu's OpenAI/Anthropic compatible proxies.
   - `aliyun` (since v0.6.0) is Aliyun's namespace-only OpenAI-compatible service.
   - `qwen_cloud` is the managed Qwen Cloud service at `qwencloud.com`. It uses the international Aliyun-compatible endpoint and requires `QWEN_CLOUD_API_KEY`.
@@ -323,8 +331,10 @@ All fields are `Option<T>` (unset = defer to client default or provider default)
 - `reasoning_effort`: `ReasoningEffort` enum.
 - `verbosity`: `Verbosity` enum (e.g., for GPT-5).
 - `normalize_reasoning_content`: Extract `<think>` blocks into response field.
-- `capture_usage`, `capture_content`, `capture_reasoning_content`, `capture_tool_calls`: (Streaming) Accumulate results in `StreamEnd`.
-- `capture_raw_body`: Capture raw HTTP response body.
+- `include_reasoning`: Instructs supported providers to include reasoning text/summaries/encrypted blobs in the response payload (`false` by default). Since v0.8.0.
+- `include_usage`: Instructs supported providers to include token usage in streaming responses when not returned by default (e.g., OpenAI Chat Completions `stream_options.include_usage`; `false` by default). Since v0.8.0.
+- `stream_accumulation`: `Option<StreamAccumulation>` (`None` by default; `Full` accumulates text, reasoning, thought signatures, and tool calls into `StreamEnd`). Non-chunk metadata (`captured_usage`, `captured_stop_reason`, `captured_response_id`, `captured_response_headers`) is always populated on `StreamEnd`. Since v0.8.0.
+- `capture_raw_body`: Capture raw HTTP response body (non-streaming).
 - `seed`: Deterministic generation.
 - `service_tier`: `Flex`, `Auto`, `Default` (OpenAI).
 - `prompt_cache_key`: OpenAI prompt cache key. Since v0.6.0.
@@ -333,7 +343,7 @@ All fields are `Option<T>` (unset = defer to client default or provider default)
 - `extra_body`: `serde_json::Value` merged into supported provider request bodies as a low-level escape hatch for provider-specific fields. Since v0.6.0. Currently used by OpenAI-compatible chat payloads, including Chat Completions and Responses.
 - `raw_frame_sink`: `Option<Arc<dyn ChatFrameSink>>` to observe raw provider stream frames. Since v0.7.0.
 - `stream_header_timeout`, `stream_read_timeout`: `Option<Duration>` transport bounds for the streamed header phase and each raw body read. Unset means no additional limit and no serialization. Since v0.7.0.
-- **Chainable setters**: `with_temperature(f64)`, `with_max_tokens(u32)`, `with_top_p(f64)`, `with_capture_usage(bool)`, `with_capture_content(bool)`, `with_capture_reasoning_content(bool)`, `with_capture_tool_calls(bool)`, `with_capture_raw_body(bool)`, `with_stop_sequences(vec)`, `with_normalize_reasoning_content(bool)`, `with_response_format(format)`, `with_tool_choice(choice)` (since v0.6.0), `with_reasoning_effort(effort)`, `with_verbosity(v)`, `with_seed(u64)`, `with_service_tier(tier)`, `with_prompt_cache_key(key)` (since v0.6.0), `with_cache_control(cache_control)` (updated in v0.6.0 for chat-level prompt cache control), `with_extra_headers(headers)`, `with_extra_body(value)` (since v0.6.0), `with_raw_frame_sink(sink)` (since v0.7.0), `with_raw_frame_sink_arc(arc)` (since v0.7.0), `with_raw_frame_fn(f)` (since v0.7.0), `with_stream_header_timeout(d)` (since v0.7.0), `with_stream_read_timeout(d)` (since v0.7.0).
+- **Chainable setters**: `with_temperature(f64)`, `with_max_tokens(u32)`, `with_top_p(f64)`, `with_include_reasoning(bool)` (since v0.8.0), `with_include_usage(bool)` (since v0.8.0), `with_stream_accumulation(impl Into<StreamAccumulation>)` (accepts `StreamAccumulation` or `bool`; since v0.8.0), `with_capture_raw_body(bool)`, `with_stop_sequences(vec)`, `with_normalize_reasoning_content(bool)`, `with_response_format(format)`, `with_tool_choice(choice)` (since v0.6.0), `with_reasoning_effort(effort)`, `with_verbosity(v)`, `with_seed(u64)`, `with_service_tier(tier)`, `with_prompt_cache_key(key)` (since v0.6.0), `with_cache_control(cache_control)` (updated in v0.6.0 for chat-level prompt cache control), `with_extra_headers(headers)`, `with_extra_body(value)` (since v0.6.0), `with_raw_frame_sink(sink)` (since v0.7.0), `with_raw_frame_sink_arc(arc)` (since v0.7.0), `with_raw_frame_fn(f)` (since v0.7.0), `with_stream_header_timeout(d)` (since v0.7.0), `with_stream_read_timeout(d)` (since v0.7.0).
 - Deprecated: `with_json_mode(bool)` in favor of `with_response_format(ChatResponseFormat::JsonMode)`.
 
 ### `ChatResponseFormat`
@@ -519,6 +529,7 @@ Provider-agnostic normalized stop reason used by `ChatResponse` and streaming `S
 - `stop_reason`: `Option<StopReason>` with the normalized provider stop reason.
 - `usage`: `Usage`.
 - `captured_raw_body`: `Option<serde_json::Value>` (populated when `ChatOptions.capture_raw_body` is true).
+- `response_headers`: `Option<Headers>` (always populated from HTTP response headers). Since v0.8.0.
 - `response_id`: `Option<String>` for stateful OpenAI Responses continuation. Since v0.6.0.
 - **Getters**: `first_text()`, `into_first_text()`, `texts()`, `into_texts()`, `tool_calls()`, `into_tool_calls()`, `stop_reason()`, `response_id()`, `usage()`, `model_iden()`, `provider_model_iden()`.
 
@@ -549,11 +560,12 @@ Observer for raw provider stream frames, attached with `ChatOptions::with_raw_fr
 
 ### `StreamEnd`
 
-- `captured_usage`: `Option<Usage>`.
+- `captured_usage`: `Option<Usage>` (always populated when returned by the provider).
 - `captured_stop_reason`: `Option<StopReason>`. Since v0.6.0.
-- `captured_content`: `Option<MessageContent>` (text, tools, thoughts; ordering: ThoughtSignature -> Text -> ToolCall).
-- `captured_reasoning_content`: Concatenated reasoning content when `ChatOptions.capture_reasoning_content` is enabled. Updated in v0.6.0 for assistant message handoff via `into_assistant_message_for_tool_use()`.
+- `captured_content`: `Option<MessageContent>` (text, tools, thoughts; ordering: ThoughtSignature -> Text -> ToolCall; populated when `stream_accumulation` is `Full`).
+- `captured_reasoning_content`: Concatenated reasoning content when `ChatOptions.stream_accumulation` is `StreamAccumulation::Full`. Updated in v0.6.0 for assistant message handoff via `into_assistant_message_for_tool_use()`.
 - `captured_response_id`: Response ID for stateful OpenAI Responses continuation. Since v0.6.0.
+- `captured_response_headers`: `Option<Headers>` with the HTTP response headers (always populated on HTTP streams). Since v0.8.0.
 - **Getters**: `captured_first_text()`, `captured_into_first_text()`, `captured_texts()`, `into_texts()`, `captured_tool_calls()`, `captured_into_tool_calls()`, `captured_thought_signatures()`, `captured_into_thought_signatures()`, `captured_content()`, `captured_usage()`, `captured_stop_reason()`, `captured_response_id()`.
 - `into_assistant_message_for_tool_use()`: Returns a `ChatMessage` ready for the next request in a tool-use flow, preserving thought-signature ordering and attaching reasoning via `with_reasoning_content(...)` when present. Since v0.6.0.
 
@@ -632,6 +644,7 @@ Maps a resolved `ModelIden` to another before execution.
 
 Single-value-per-name HTTP header map.
 
+- `get(name)`: Value for a header name (ASCII case-insensitive), as `Option<&str>`. Since v0.7.6.
 - `merge(overlay)`: Merge overlay into self (consumes overlay).
 - `merge_with(&overlay)`: Merge from borrowed overlay.
 - `applied_to(target)`: Apply self on top of target, consuming both.
@@ -648,7 +661,7 @@ Single-value-per-name HTTP header map.
 
 Enum identifying the AI provider adapter.
 
-Variants (updated in v0.6.0): `openai`, `openai_resp`, `gemini`, `anthropic`, `fireworks`, `together`, `groq`, `aihubmix`, `mimo`, `moonshot`, `nebius`, `xai`, `deepseek`, `zai`, `bigmodel`, `aliyun`, `qwen_cloud`, `baidu`, `cohere`, `ollama`, `ollama_cloud`, `opencode_go`, `vertex`, `github_copilot`, `bedrock_api`, `bedrock_sigv4`, `open_router`, `requesty`, `api_route`, `heabsy`, `runcrate`, `cloudgpu`, `cheapaimodel`.
+Variants (updated in v0.6.0): `openai`, `openai_resp`, `gemini`, `anthropic`, `fireworks`, `together`, `groq`, `aihubmix`, `mimo`, `moonshot`, `nebius`, `xai`, `deepseek`, `zai`, `bigmodel`, `aliyun`, `qwen_cloud`, `baidu`, `cohere`, `ollama`, `ollama_cloud`, `opencode_go`, `vertex`, `github_copilot`, `bedrock_api`, `bedrock_sigv4`, `open_router`, `requesty`, `api_route`, `heabsy`, `runcrate`, `cloudgpu`, `cheapaimodel`, `standardcompute`, `uberllm`, `llmtr`, `morse`, `impact_relay`, `atlara`, `kunavo`.
 
   - Namespace matches adapter lowercase name (updated in v0.6.0 with namespaces such as `open_router::`, `bedrock_api::`, `bedrock_sigv4::`, `vertex::`, `github_copilot::`, `opencode_go::`, `baidu::`, `aliyun::`, `moonshot::`, `aihubmix::`, and `ollama_cloud::`).
 
@@ -702,6 +715,14 @@ Variants (updated in v0.6.0): `openai`, `openai_resp`, `gemini`, `anthropic`, `f
   - `runcrate::model_name` targets Runcrate's OpenAI-compatible API (e.g., `runcrate::deepseek-ai/DeepSeek-V4.1-Flash`).
   - `cloudgpu::model_name` targets CloudGPU's OpenAI-compatible Chat Completions API (e.g., `cloudgpu::deepseek-v4.1-flash`). Embeddings are not supported.
   - `cheapaimodel::model_name` targets cheapaimodel's OpenAI-compatible Chat Completions API (e.g., `cheapaimodel::deepseek-v4-1-flash`). Embeddings are not supported.
+  - `standardcompute::model_name` targets Standard Compute's OpenAI-compatible Chat Completions API (e.g., `standardcompute::StandardCompute` or `standardcompute::deepseek/deepseek-v4-pro`). Embeddings are not supported.
+  - `uberllm::model_name` targets UberLLM's OpenAI-compatible Chat Completions API (e.g., `uberllm::deepseek/deepseek-v4-flash`). Embeddings are not supported.
+  - `llmtr::model_name` targets LLMTR's OpenAI-compatible Chat Completions API (e.g., `llmtr::qwen/qwen3.8-27b-free`).
+  - `morse::model_name` targets Morse's OpenAI-compatible Chat Completions API (e.g., `morse::deepseek/deepseek-v4.1-flash`). Embeddings are not supported.
+  - `impact_relay::model_name` targets Impact Relay's OpenAI-compatible Chat Completions API (e.g., `impact_relay::qwen3.8-27b-free`).
+  - `atlara::model_name` targets Atlara's OpenAI-compatible Chat Completions API (e.g., `atlara::DeepSeek-V4.1-Flash`).
+  - `kunavo::claude-haiku-4-5` sends the prompt to Kunavo and may incur charges. Without the namespace, the default client selects Anthropic.
+  - `infer::model_name` targets Infer's OpenAI-compatible Chat Completions API (e.g., `infer::infer/gpt-6.2-sol:low-cost`). Embeddings are not supported.
 - **Ollama Fallback**: Unrecognized non-namespaced names default to `Ollama` adapter (localhost:11434).
 - **Reasoning Normalization**: Automatic extraction for DeepSeek/Ollama `<think>` blocks when `normalize_reasoning_content` is enabled.
 
@@ -757,6 +778,7 @@ let chat_res = client.exec_chat("genai_1::some-model", chat_req, None).await?;
   - `StreamParse { model_iden, serde_error }`: Stream data parse failure.
   - `WebStream { model_iden, cause, error }`: Web stream error.
   - `HttpError { status, canonical_reason, body, headers }`: HTTP error (streaming path); `headers` carries the failed response headers (e.g., `retry-after`).
+  - `StreamResponseNotSse { status, content_type, body }`: Stream answered with a body that isn't SSE (e.g., a gateway ignoring `stream: true`); `body` keeps up to 4 KiB of it, SSE-normalized, ending in `\n[truncated]` if cut. Arrives boxed in `WebStream`'s `error`.
   - `Resolver { model_iden, resolver_error }`: Resolver error wrapper.
   - `AdapterNotSupported { adapter_kind, feature }`: Feature not supported by adapter.
   - `AdapterKindMismatch { bound, requested, model }`: A client bound to one adapter received a namespaced model or `ModelIden` targeting another adapter. Since v0.6.0.

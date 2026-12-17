@@ -132,6 +132,17 @@ Cause:\n{cause}
 		headers: Box<HeaderMap>,
 	},
 
+	/// Arrives boxed in `Error::WebStream`.
+	#[display(
+		"Stream response is not server-sent events.\nStatus: {status}\nContent-Type: {content_type}\nBody: {body}"
+	)]
+	StreamResponseNotSse {
+		status: StatusCode,
+		content_type: String,
+		/// The blocks that were not SSE, SSE-normalized (`\n` line endings), at most 4 KiB, then `\n[truncated]` if cut.
+		body: String,
+	},
+
 	// -- Modules
 	#[display("Resolver error for model '{model_iden}'.\nCause: {resolver_error}")]
 	Resolver {

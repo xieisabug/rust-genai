@@ -1,4 +1,4 @@
-use super::{DeepSeekAdapter, MistralAdapter, OllamaAdapter};
+use super::{DeepSeekAdapter, InferAdapter, MistralAdapter, OllamaAdapter, OllamaCloudAdapter};
 use crate::adapter::AdapterDispatcher;
 use crate::adapter::{Adapter, AdapterKind, ServiceType};
 use crate::chat::{
@@ -178,6 +178,369 @@ fn test_cheapaimodel_dispatch_preserves_model_and_uses_cheapaimodel_endpoint() -
 	Ok(())
 }
 
+#[test]
+fn test_standardcompute_dispatch_preserves_model_and_uses_standardcompute_endpoint() -> Result<()> {
+	let kind = AdapterKind::from_model("standardcompute::deepseek/deepseek-v4-pro")?;
+	assert_eq!(kind, AdapterKind::StandardCompute);
+	assert_eq!(kind.default_key_env_name(), Some("STANDARDCOMPUTE_API_KEY"));
+	let target = ServiceTarget {
+		model: ModelIden::new(kind, "standardcompute::deepseek/deepseek-v4-pro"),
+		auth: AuthData::from_single("test-key"),
+		endpoint: AdapterDispatcher::default_endpoint(kind),
+	};
+	let request = AdapterDispatcher::to_web_request_data(
+		target.clone(),
+		ServiceType::Chat,
+		ChatRequest::from_user("hello"),
+		ChatOptionsSet::default(),
+	)?;
+	assert_eq!(request.url, "https://api.stdcmpt.com/v1/chat/completions");
+	assert_eq!(request.payload["model"], "deepseek/deepseek-v4-pro");
+	let has_bearer = request
+		.headers
+		.iter()
+		.any(|(name, value)| name.eq_ignore_ascii_case("authorization") && value == "Bearer test-key");
+	assert!(has_bearer);
+	// Standard Compute does not expose an embeddings endpoint.
+	let embed_res =
+		AdapterDispatcher::to_embed_request_data(target, EmbedRequest::new("hello"), EmbedOptionsSet::default());
+	assert!(matches!(
+		embed_res,
+		Err(crate::Error::AdapterNotSupported {
+			adapter_kind: AdapterKind::StandardCompute,
+			..
+		})
+	));
+	Ok(())
+}
+
+#[test]
+fn test_uberllm_dispatch_preserves_model_and_uses_uberllm_endpoint() -> Result<()> {
+	let kind = AdapterKind::from_model("uberllm::deepseek/deepseek-v4-flash")?;
+	assert_eq!(kind, AdapterKind::UberLlm);
+	assert_eq!(kind.default_key_env_name(), Some("UBERLLM_API_KEY"));
+	let target = ServiceTarget {
+		model: ModelIden::new(kind, "uberllm::deepseek/deepseek-v4-flash"),
+		auth: AuthData::from_single("test-key"),
+		endpoint: AdapterDispatcher::default_endpoint(kind),
+	};
+	let request = AdapterDispatcher::to_web_request_data(
+		target.clone(),
+		ServiceType::Chat,
+		ChatRequest::from_user("hello"),
+		ChatOptionsSet::default(),
+	)?;
+	assert_eq!(request.url, "https://api.uberllm.dev/v1/chat/completions");
+	assert_eq!(request.payload["model"], "deepseek/deepseek-v4-flash");
+	let has_bearer = request
+		.headers
+		.iter()
+		.any(|(name, value)| name.eq_ignore_ascii_case("authorization") && value == "Bearer test-key");
+	assert!(has_bearer);
+	// UberLLM does not expose an embeddings endpoint.
+	let embed_res =
+		AdapterDispatcher::to_embed_request_data(target, EmbedRequest::new("hello"), EmbedOptionsSet::default());
+	assert!(matches!(
+		embed_res,
+		Err(crate::Error::AdapterNotSupported {
+			adapter_kind: AdapterKind::UberLlm,
+			..
+		})
+	));
+	Ok(())
+}
+
+#[test]
+fn test_llmtr_dispatch_preserves_model_and_uses_llmtr_endpoint() -> Result<()> {
+	let kind = AdapterKind::from_model("llmtr::qwen/qwen3.8-27b-free")?;
+	assert_eq!(kind, AdapterKind::Llmtr);
+	assert_eq!(kind.default_key_env_name(), Some("LLMTR_API_KEY"));
+	let target = ServiceTarget {
+		model: ModelIden::new(kind, "llmtr::qwen/qwen3.8-27b-free"),
+		auth: AuthData::from_single("test-key"),
+		endpoint: AdapterDispatcher::default_endpoint(kind),
+	};
+	let request = AdapterDispatcher::to_web_request_data(
+		target,
+		ServiceType::Chat,
+		ChatRequest::from_user("hello"),
+		ChatOptionsSet::default(),
+	)?;
+	assert_eq!(request.url, "https://llmtr.com/v1/chat/completions");
+	assert_eq!(request.payload["model"], "qwen/qwen3.8-27b-free");
+	let has_bearer = request
+		.headers
+		.iter()
+		.any(|(name, value)| name.eq_ignore_ascii_case("authorization") && value == "Bearer test-key");
+	assert!(has_bearer);
+	Ok(())
+}
+
+#[test]
+fn test_morse_dispatch_preserves_model_and_uses_morse_endpoint() -> Result<()> {
+	let kind = AdapterKind::from_model("morse::deepseek/deepseek-v4.1-flash")?;
+	assert_eq!(kind, AdapterKind::Morse);
+	assert_eq!(kind.default_key_env_name(), Some("MORSE_API_KEY"));
+	let target = ServiceTarget {
+		model: ModelIden::new(kind, "morse::deepseek/deepseek-v4.1-flash"),
+		auth: AuthData::from_single("test-key"),
+		endpoint: AdapterDispatcher::default_endpoint(kind),
+	};
+	let request = AdapterDispatcher::to_web_request_data(
+		target,
+		ServiceType::Chat,
+		ChatRequest::from_user("hello"),
+		ChatOptionsSet::default(),
+	)?;
+	assert_eq!(request.url, "https://inference.trymorse.ai/v1/chat/completions");
+	assert_eq!(request.payload["model"], "deepseek/deepseek-v4.1-flash");
+	let has_bearer = request
+		.headers
+		.iter()
+		.any(|(name, value)| name.eq_ignore_ascii_case("authorization") && value == "Bearer test-key");
+	assert!(has_bearer);
+	Ok(())
+}
+
+#[test]
+fn test_impact_relay_dispatch_preserves_model_and_uses_impact_relay_endpoint() -> Result<()> {
+	let kind = AdapterKind::from_model("impact_relay::qwen3.8-27b-free")?;
+	assert_eq!(kind, AdapterKind::ImpactRelay);
+	assert_eq!(kind.default_key_env_name(), Some("IMPACT_RELAY_API_KEY"));
+	let target = ServiceTarget {
+		model: ModelIden::new(kind, "impact_relay::qwen3.8-27b-free"),
+		auth: AuthData::from_single("test-key"),
+		endpoint: AdapterDispatcher::default_endpoint(kind),
+	};
+	let request = AdapterDispatcher::to_web_request_data(
+		target,
+		ServiceType::Chat,
+		ChatRequest::from_user("hello"),
+		ChatOptionsSet::default(),
+	)?;
+	assert_eq!(request.url, "https://api.impact-relay.com/v1/chat/completions");
+	assert_eq!(request.payload["model"], "qwen3.8-27b-free");
+	let has_bearer = request
+		.headers
+		.iter()
+		.any(|(name, value)| name.eq_ignore_ascii_case("authorization") && value == "Bearer test-key");
+	assert!(has_bearer);
+	Ok(())
+}
+
+#[test]
+fn test_atlara_dispatch_preserves_model_and_uses_atlara_endpoint() -> Result<()> {
+	let kind = AdapterKind::from_model("atlara::DeepSeek-V4.1-Flash")?;
+	assert_eq!(kind, AdapterKind::Atlara);
+	assert_eq!(kind.default_key_env_name(), Some("ATLARA_API_KEY"));
+	let target = ServiceTarget {
+		model: ModelIden::new(kind, "atlara::DeepSeek-V4.1-Flash"),
+		auth: AuthData::from_single("test-key"),
+		endpoint: AdapterDispatcher::default_endpoint(kind),
+	};
+	let request = AdapterDispatcher::to_web_request_data(
+		target,
+		ServiceType::Chat,
+		ChatRequest::from_user("hello"),
+		ChatOptionsSet::default(),
+	)?;
+	assert_eq!(request.url, "https://api.atlara.ai/v1/chat/completions");
+	assert_eq!(request.payload["model"], "DeepSeek-V4.1-Flash");
+	let has_bearer = request
+		.headers
+		.iter()
+		.any(|(name, value)| name.eq_ignore_ascii_case("authorization") && value == "Bearer test-key");
+	assert!(has_bearer);
+	Ok(())
+}
+
+#[test]
+fn test_iteracompute_dispatch_preserves_model_and_uses_iteracompute_endpoint() -> Result<()> {
+	let kind = AdapterKind::from_model("iteracompute::deepseek/deepseek-v4.1-flash")?;
+	assert_eq!(kind, AdapterKind::IteraCompute);
+	assert_eq!(kind.default_key_env_name(), Some("ITERACOMPUTE_API_KEY"));
+	let target = ServiceTarget {
+		model: ModelIden::new(kind, "iteracompute::deepseek/deepseek-v4.1-flash"),
+		auth: AuthData::from_single("test-key"),
+		endpoint: AdapterDispatcher::default_endpoint(kind),
+	};
+	let request = AdapterDispatcher::to_web_request_data(
+		target.clone(),
+		ServiceType::Chat,
+		ChatRequest::from_user("hello"),
+		ChatOptionsSet::default(),
+	)?;
+	assert_eq!(request.url, "https://api.iteracompute.com/v1/chat/completions");
+	assert_eq!(request.payload["model"], "deepseek/deepseek-v4.1-flash");
+	let has_bearer = request
+		.headers
+		.iter()
+		.any(|(name, value)| name.eq_ignore_ascii_case("authorization") && value == "Bearer test-key");
+	assert!(has_bearer);
+	// IteraCompute does not expose an embeddings endpoint.
+	let embed_res =
+		AdapterDispatcher::to_embed_request_data(target, EmbedRequest::new("hello"), EmbedOptionsSet::default());
+	assert!(matches!(
+		embed_res,
+		Err(crate::Error::AdapterNotSupported {
+			adapter_kind: AdapterKind::IteraCompute,
+			..
+		})
+	));
+	Ok(())
+}
+
+#[test]
+fn test_kunavo_namespace_preserves_model_ids_and_uses_its_own_key() -> Result<()> {
+	assert_eq!(AdapterKind::from_model("claude-haiku-4-5")?, AdapterKind::Anthropic);
+	assert_eq!(AdapterKind::from_model("gpt-5-5")?, AdapterKind::OpenAIResp);
+	let auth = AdapterDispatcher::default_auth(AdapterKind::Kunavo);
+	assert!(matches!(auth, AuthData::FromEnv(name) if name == "KUNAVO_API_KEY"));
+
+	for (model_name, service) in [("claude-haiku-4-5", ServiceType::Chat), ("gpt-5-5", ServiceType::ChatStream)] {
+		let namespaced = format!("kunavo::{model_name}");
+		let kind = AdapterKind::from_model(&namespaced)?;
+		assert_eq!(kind, AdapterKind::Kunavo);
+		let target = ServiceTarget {
+			model: ModelIden::new(kind, namespaced),
+			auth: AuthData::from_single("test-key"),
+			endpoint: AdapterDispatcher::default_endpoint(kind),
+		};
+		let request = AdapterDispatcher::to_web_request_data(
+			target.clone(),
+			service,
+			ChatRequest::from_user("hello"),
+			ChatOptionsSet::default(),
+		)?;
+		assert_eq!(request.url, "https://api.kunavo.com/v1/chat/completions");
+		assert_eq!(request.payload.get("model").and_then(Value::as_str), Some(model_name));
+		assert_eq!(
+			request.payload.get("stream").and_then(Value::as_bool),
+			Some(matches!(service, ServiceType::ChatStream))
+		);
+		assert!(
+			request
+				.headers
+				.iter()
+				.any(|(name, value)| name.eq_ignore_ascii_case("authorization") && value == "Bearer test-key")
+		);
+		assert!(matches!(
+			AdapterDispatcher::to_embed_request_data(target, EmbedRequest::new("hello"), EmbedOptionsSet::default()),
+			Err(crate::Error::AdapterNotSupported {
+				adapter_kind: AdapterKind::Kunavo,
+				..
+			})
+		));
+	}
+	Ok(())
+}
+
+// region:    --- Infer
+
+#[test]
+fn test_infer_dispatch_preserves_model_and_uses_infer_endpoint() -> Result<()> {
+	// Every route suffix reaches the endpoint unchanged and is not read as a reasoning effort.
+	for model_name in [
+		"infer/gpt-6.2-sol:low-cost",
+		"infer/gpt-6.2-sol:balanced",
+		"infer/gpt-6.2-sol:stable",
+		"infer/gpt-6.2-sol:official",
+	] {
+		let namespaced = format!("infer::{model_name}");
+		let kind = AdapterKind::from_model(&namespaced)?;
+		assert_eq!(kind, AdapterKind::Infer);
+		assert_eq!(kind.default_key_env_name(), Some("INFER_API_KEY"));
+		let target = ServiceTarget {
+			model: ModelIden::new(kind, namespaced),
+			auth: AuthData::from_single("test-key"),
+			endpoint: AdapterDispatcher::default_endpoint(kind),
+		};
+		let request = AdapterDispatcher::to_web_request_data(
+			target.clone(),
+			ServiceType::Chat,
+			ChatRequest::from_user("hello"),
+			ChatOptionsSet::default(),
+		)?;
+		assert_eq!(request.url, "https://infer.flow7.org/v1/chat/completions");
+		assert_eq!(request.payload["model"], model_name);
+		assert!(request.payload.get("reasoning_effort").is_none());
+		let has_bearer = request
+			.headers
+			.iter()
+			.any(|(name, value)| name.eq_ignore_ascii_case("authorization") && value == "Bearer test-key");
+		assert!(has_bearer);
+		// Infer does not expose an embeddings endpoint.
+		let embed_res =
+			AdapterDispatcher::to_embed_request_data(target, EmbedRequest::new("hello"), EmbedOptionsSet::default());
+		assert!(matches!(
+			embed_res,
+			Err(crate::Error::AdapterNotSupported {
+				adapter_kind: AdapterKind::Infer,
+				..
+			})
+		));
+	}
+	Ok(())
+}
+
+#[test]
+fn test_infer_auth_comes_only_from_its_own_key() -> Result<()> {
+	// -- The default auth reads INFER_API_KEY and nothing else.
+	let auth = AdapterDispatcher::default_auth(AdapterKind::Infer);
+	assert!(matches!(&auth, AuthData::FromEnv(env_name) if env_name == "INFER_API_KEY"));
+
+	// -- An unset key variable fails with the missing-key error before any request is built.
+	let request = AdapterDispatcher::to_web_request_data(
+		ServiceTarget {
+			model: ModelIden::new(AdapterKind::Infer, "infer::infer/gpt-6.2-sol:low-cost"),
+			auth: AuthData::from_env("GENAI_TEST_INFER_KEY_NEVER_SET"),
+			endpoint: AdapterDispatcher::default_endpoint(AdapterKind::Infer),
+		},
+		ServiceType::Chat,
+		ChatRequest::from_user("hello"),
+		ChatOptionsSet::default(),
+	);
+	assert!(matches!(
+		request,
+		Err(crate::Error::Resolver {
+			resolver_error: crate::resolver::Error::ApiKeyEnvNotFound { ref env_name },
+			..
+		}) if env_name == "GENAI_TEST_INFER_KEY_NEVER_SET"
+	));
+	Ok(())
+}
+
+#[test]
+fn test_infer_model_names_keep_chat_models_only() -> Result<()> {
+	// -- Setup & Fixtures
+	let body = serde_json::json!({
+		"object": "list",
+		"data": [
+			{"id": "infer/gpt-6.2-sol:low-cost", "object": "model", "relay": {"kind": "exact"}},
+			{"id": "infer/MiniMax-H3:stable", "object": "model", "relay": {"kind": "video_generation"}},
+			{"id": "infer/claude-opus-5-5:official", "object": "model", "relay": {"kind": "exact"}},
+			{"id": "infer/grok-4.7:low-cost", "object": "model"}
+		]
+	});
+
+	// -- Exec
+	let names = InferAdapter::chat_model_names(body)?;
+
+	// -- Check
+	assert_eq!(
+		names,
+		vec![
+			"infer/gpt-6.2-sol:low-cost",
+			"infer/claude-opus-5-5:official",
+			"infer/grok-4.7:low-cost",
+		]
+	);
+
+	Ok(())
+}
+
+// endregion: --- Infer
+
 // region:    --- DeepSeek
 
 #[test]
@@ -290,6 +653,30 @@ fn test_ollama_think_enabled_for_budget_effort() -> Result<()> {
 
 	// -- Check
 	assert_eq!(payload["think"], true);
+
+	Ok(())
+}
+
+#[test]
+fn test_ollama_cloud_think_maps_reasoning_effort() -> Result<()> {
+	// -- Setup & Fixtures
+	let chat_options = ChatOptions::default().with_reasoning_effort(ReasoningEffort::High);
+	let options_set = ChatOptionsSet::default().with_chat_options(Some(&chat_options));
+
+	// -- Exec
+	let request = OllamaCloudAdapter::to_web_request_data(
+		ServiceTarget {
+			model: ModelIden::new(AdapterKind::OllamaCloud, "gpt-oss:120b"),
+			auth: AuthData::from_single("test-key"),
+			endpoint: Endpoint::from_static("https://ollama.com/"),
+		},
+		ServiceType::Chat,
+		ChatRequest::from_user("hello"),
+		options_set,
+	)?;
+
+	// -- Check
+	assert_eq!(request.payload["think"], "high");
 
 	Ok(())
 }

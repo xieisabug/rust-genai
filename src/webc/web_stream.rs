@@ -1,6 +1,8 @@
 use crate::webc::{StreamRequest as RequestBuilder, StreamResponse as Response};
 use bytes::Bytes;
 use futures::{Future, Stream};
+use reqwest::StatusCode;
+use reqwest::header::CONTENT_TYPE;
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -28,10 +30,15 @@ pub struct WebStream {
 	// When a multi-byte character is split across TCP/HTTP chunk boundaries,
 	// the trailing bytes are carried over to be prepended to the next chunk.
 	utf8_carry: Vec<u8>,
+	// In `Sse` mode, whether the previous chunk ended in `\r`. That `\r` was already
+	// normalized to a line end, so a `\n` opening the next chunk completes it.
+	sse_cr_pending: bool,
 	// Feeds the user `ChatFrameSink`, when one is configured.
 	// Only set for the delimited modes; in `Sse` mode the `EventSourceStream` wrapper taps
 	// instead, so the sink sees `(event, data)` rather than the undecoded event block.
 	frame_tap: Option<FrameTap>,
+	// Status and content type of the success response, once it arrived.
+	response_head: Option<(StatusCode, String)>,
 }
 
 pub enum StreamMode {
@@ -53,7 +60,9 @@ impl WebStream {
 			partial_message: None,
 			remaining_messages: None,
 			utf8_carry: Vec::new(),
+			sse_cr_pending: false,
 			frame_tap: None,
+			response_head: None,
 		}
 	}
 
@@ -82,8 +91,17 @@ impl WebStream {
 			partial_message: None,
 			remaining_messages: None,
 			utf8_carry: Vec::new(),
+			sse_cr_pending: false,
 			frame_tap: None,
+			response_head: None,
 		}
+	}
+
+	/// Status and content type of the response, once a success response arrived.
+	pub fn response_head(&self) -> Option<(StatusCode, &str)> {
+		self.response_head
+			.as_ref()
+			.map(|(status, content_type)| (*status, content_type.as_str()))
 	}
 }
 
@@ -128,6 +146,13 @@ impl Stream for WebStream {
 							this.response_future = Some(Box::pin(error_future));
 							continue;
 						}
+						let content_type = response
+							.headers()
+							.get(CONTENT_TYPE)
+							.and_then(|v| v.to_str().ok())
+							.unwrap_or_default()
+							.to_string();
+						this.response_head = Some((status, content_type));
 						let bytes_stream = response.bytes_stream();
 						this.bytes_stream = Some(Box::pin(bytes_stream));
 						this.response_future = None;
@@ -177,7 +202,11 @@ impl Stream for WebStream {
 							StreamMode::Delimiter(delimiter) => {
 								process_buff_string_delimited(buff_string, &mut this.partial_message, delimiter)
 							}
-							StreamMode::Sse => process_buff_string_sse(buff_string, &mut this.partial_message),
+							StreamMode::Sse => process_buff_string_sse(
+								buff_string,
+								&mut this.partial_message,
+								&mut this.sse_cr_pending,
+							),
 						};
 
 						let BuffResponse {
@@ -254,17 +283,25 @@ struct BuffResponse {
 /// normalize all CR/CRLF to LF before dispatching, so we do the same: collapse to LF
 /// and reuse the standard `\n\n` delimiter splitter. This keeps cross-chunk partial
 /// handling identical to the regular delimited path.
+///
+/// A `\r\n` can be split across chunks. The `\r` ending a chunk is normalized right
+/// away (it may be a lone `\r` line end), so `cr_pending` remembers it, and a `\n`
+/// opening the next chunk is dropped instead of being read as a second line end.
 fn process_buff_string_sse(
 	buff_string: String,
 	partial_message: &mut Option<String>,
+	cr_pending: &mut bool,
 ) -> Result<BuffResponse, crate::webc::Error> {
-	// Normalize after concatenation with any prior partial — partial may have
-	// left a lone `\r` that pairs with the next chunk's leading `\n`.
-	let full_string = match partial_message.take() {
-		Some(partial) => format!("{partial}{buff_string}"),
-		None => buff_string,
+	let chunk = if *cr_pending {
+		buff_string.strip_prefix('\n').unwrap_or(&buff_string)
+	} else {
+		&buff_string
 	};
-	let normalized = full_string.replace("\r\n", "\n").replace('\r', "\n");
+	// An empty chunk (an empty frame, or only carried UTF-8 bytes) keeps the pending `\r`.
+	if !buff_string.is_empty() {
+		*cr_pending = buff_string.ends_with('\r');
+	}
+	let normalized = chunk.replace("\r\n", "\n").replace('\r', "\n");
 	process_buff_string_delimited(normalized, partial_message, "\n\n")
 }
 

@@ -4,6 +4,7 @@ use crate::adapter::adapters::openai::cache_policy::{
 	OpenAiPromptCachePolicy, OpenAiProtocol, openai_prompt_cache_policy, requires_explicit_cache,
 	supports_openai_responses_prompt_cache_options,
 };
+use crate::adapter::adapters::openai::openai_rejects_sampling_params;
 use crate::adapter::adapters::openai::schema::{
 	OpenAiResponseFormatPlan, response_format_plan, tool_parameters_schema,
 };
@@ -76,7 +77,7 @@ impl Adapter for OpenAIRespAdapter {
 	/// - `.store = false` - To maintain consistent behavior with other chat completions, store is set to false
 	/// - `.instructions` For now we do not use the top ".instructions" (genai::ChatRequest.system),
 	///   but just add this top system as a regular system message.
-	/// - `.summary` reasoning summary is opt-in via `ChatOptions.capture_reasoning_content(true)` → `"detailed"`
+	/// - `.summary` reasoning summary is opt-in via `ChatOptions.include_reasoning(true)` → `"detailed"`
 	///
 	fn to_web_request_data(
 		target: ServiceTarget,
@@ -184,26 +185,22 @@ impl Adapter for OpenAIRespAdapter {
 		//     returned in the response (required to populate
 		//     `ChatResponse.reasoning_content` for the Responses API)
 		//
-		// Either half is sufficient to warrant inserting the object;
-		// previously the object was only emitted when `reasoning_effort`
-		// was set, which silently defeated `capture_reasoning_content(true)`
-		// on its own — callers asking for reasoning capture got no
-		// `summary=detailed` opt-in, and every response came back with
-		// empty `reasoning_content`.
-		let capture_reasoning = chat_options.capture_reasoning_content() == Some(true);
+		// Either half is sufficient to warrant inserting the object.
+		let include_reasoning = chat_options.include_reasoning() == Some(true);
+		let sampling_rejected = openai_rejects_sampling_params(adapter_kind, model_name, reasoning_effort.as_ref());
 		let effort_keyword = reasoning_effort.and_then(|effort| match effort {
 			ReasoningEffort::Zero => Some("none"),
 			_ => effort.as_keyword(),
 		});
 
-		if effort_keyword.is_some() || capture_reasoning {
+		if effort_keyword.is_some() || include_reasoning {
 			let mut reasoning_obj = json!({});
 			if let Some(keyword) = effort_keyword {
 				reasoning_obj
 					.x_insert("effort", keyword)
 					.map_err(|e| Error::Internal(format!("reasoning effort insert: {e}")))?;
 			}
-			if capture_reasoning {
+			if include_reasoning {
 				reasoning_obj
 					.x_insert("summary", "detailed")
 					.map_err(|e| Error::Internal(format!("reasoning summary insert: {e}")))?;
@@ -212,8 +209,8 @@ impl Adapter for OpenAIRespAdapter {
 		}
 
 		// -- Opt-in: request encrypted reasoning content (thought signatures)
-		// when the caller explicitly asks for reasoning content capture.
-		if chat_options.capture_reasoning_content() == Some(true) {
+		// when the caller explicitly asks the provider to include reasoning.
+		if include_reasoning {
 			payload.x_insert("include", json!(["reasoning.encrypted_content"]))?;
 		}
 
@@ -257,7 +254,11 @@ impl Adapter for OpenAIRespAdapter {
 
 		// -- Add supported ChatOptions
 		if let Some(temperature) = chat_options.temperature() {
-			payload.x_insert("temperature", temperature)?;
+			if sampling_rejected {
+				tracing::warn!("temperature is not supported by '{model_name}' and was not sent");
+			} else {
+				payload.x_insert("temperature", temperature)?;
+			}
 		}
 
 		// The Responses API has no `stop` parameter; sending it is an HTTP 400.
@@ -270,7 +271,11 @@ impl Adapter for OpenAIRespAdapter {
 			payload.x_insert("max_output_tokens", max_tokens)?;
 		}
 		if let Some(top_p) = chat_options.top_p() {
-			payload.x_insert("top_p", top_p)?;
+			if sampling_rejected {
+				tracing::warn!("top_p is not supported by '{model_name}' and was not sent");
+			} else {
+				payload.x_insert("top_p", top_p)?;
+			}
 		}
 		// Same for `seed`: the Responses API does not accept it.
 		if chat_options.seed().is_some() {
@@ -358,6 +363,7 @@ impl Adapter for OpenAIRespAdapter {
 			stop_reason: Some(stop_reason),
 			usage,
 			captured_raw_body,
+			response_headers: None, // Set by the client exec_chat
 			response_id: Some(resp.id),
 		})
 	}
@@ -665,6 +671,7 @@ impl OpenAIRespAdapter {
 
 				// Tool Response (Function tool call output)
 				ChatRole::Tool => {
+					let mut last_output = None;
 					for part in msg.content {
 						if let ContentPart::ToolResponse(tool_response) = part {
 							let response_type = if custom_call_ids.contains(&tool_response.call_id) {
@@ -672,12 +679,21 @@ impl OpenAIRespAdapter {
 							} else {
 								"function_call_output"
 							};
+							last_output = Some(input_items.len());
 							input_items.push(json!({
 								"type": response_type,
 								"call_id": tool_response.call_id,
 								"output": tool_response.content,
 							}));
 						}
+					}
+					// A string output can't carry a breakpoint: the message's last output
+					// goes as one `input_text` block, which can.
+					if cache_controlled && let Some(at) = last_output {
+						let output = input_items[at]["output"].take();
+						let mut values = vec![json!({"type": "input_text", "text": output})];
+						apply_resp_cache_breakpoint(model_iden, &mut values, "message")?;
+						input_items[at]["output"] = Value::Array(values);
 					}
 
 					// TODO: Probably need to trace/warn that this will be ignored

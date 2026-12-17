@@ -175,9 +175,10 @@ impl Adapter for OllamaAdapter {
 				let fn_arguments: Value = tc_val.x_take("/function/arguments")?;
 
 				// Generate a call_id if missing (genai requires one)
-				let call_id = tc_val
-					.x_take::<String>("/id")
-					.unwrap_or_else(|_| format!("call_{}", &uuid::Uuid::new_v4().to_string()[..8]));
+				let call_id = tc_val.x_take::<String>("/id").unwrap_or_else(|_| {
+					let short: String = uuid::Uuid::new_v4().simple().to_string().chars().take(8).collect();
+					format!("call_{short}")
+				});
 
 				content.push(ToolCall {
 					call_id,
@@ -203,6 +204,7 @@ impl Adapter for OllamaAdapter {
 				.map(StopReason::from),
 			usage,
 			captured_raw_body,
+			response_headers: None, // Set by the client exec_chat
 			response_id: None,
 		})
 	}
@@ -299,7 +301,7 @@ impl OllamaAdapter {
 	/// "minimal" level, so `Minimal` maps to "low"; `XHigh`/`Max` both map to "max";
 	/// `Budget` maps to `true` (Ollama has no token-budget knob, so thinking runs
 	/// at the model's default level).
-	fn into_think_value(effort: &ReasoningEffort) -> Value {
+	pub(in crate::adapter::adapters) fn into_think_value(effort: &ReasoningEffort) -> Value {
 		match effort {
 			ReasoningEffort::Zero => json!(false),
 			ReasoningEffort::Minimal | ReasoningEffort::Low => json!("low"),
