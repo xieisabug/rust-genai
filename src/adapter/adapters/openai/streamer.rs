@@ -384,7 +384,18 @@ impl futures::Stream for OpenAIStreamer {
 
 					let adapter_kind = self.options.model_iden.adapter_kind;
 
-					// If we have a first choice, then it's a normal message
+					// OpenAI sends choices: []; Fireworks Nexus keeps a placeholder
+					// choice with an empty delta after finish_reason.
+					if first_choice.is_none() || self.captured_data.stop_reason.is_some() {
+						let capture_usage = self.options.capture_usage;
+						capture_usage_tail(
+							&mut self.captured_data.usage,
+							&mut message_data,
+							adapter_kind,
+							capture_usage,
+						);
+					}
+
 					if let Some(mut first_choice) = first_choice {
 						// -- Delta content
 						// One chunk can carry several pieces (reasoning and content, or more than one
@@ -428,18 +439,6 @@ impl futures::Stream for OpenAIStreamer {
 						if let Some(event) = self.pending_events.pop_front() {
 							return Poll::Ready(Some(Ok(event)));
 						}
-						continue;
-					}
-					// -- Usage message
-					else {
-						// OpenAI-compatible streams can send a final `choices: []` chunk with usage.
-						let capture_usage = self.options.capture_usage;
-						capture_usage_tail(
-							&mut self.captured_data.usage,
-							&mut message_data,
-							adapter_kind,
-							capture_usage,
-						);
 					}
 				}
 				Some(Err(err)) => {

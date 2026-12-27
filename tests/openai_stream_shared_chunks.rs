@@ -183,6 +183,31 @@ async fn content_next_to_tool_calls_is_kept() {
 }
 
 #[tokio::test]
+async fn fireworks_nexus_usage_after_stop_with_placeholder_choice() {
+	let text = serde_json::json!({"choices":[{"index":0, "delta":{"content":"OK"}}]});
+	let stop = serde_json::json!({"choices":[{"index":0, "delta":{}, "finish_reason":"stop"}]});
+	let tail = serde_json::json!({
+		"choices":[{"index":0, "delta":{}}],
+		"usage":{
+			"prompt_tokens":32, "completion_tokens":18, "total_tokens":50,
+			"completion_tokens_details":{"reasoning_tokens":15},
+			"prompt_tokens_details":{"cached_tokens":0}
+		}
+	});
+	let body = format!("data: {text}\n\ndata: {stop}\n\ndata: {tail}\n\ndata: [DONE]\n\n");
+	for adapter in [AdapterKind::OpenAI, AdapterKind::Fireworks] {
+		let (events, end) = run_stream(body.clone(), adapter).await;
+		assert_eq!(events.len(), 1);
+		assert_eq!(end.captured_first_text(), Some("OK"));
+		let usage = end.captured_usage.expect("Nexus usage after finish_reason");
+		assert_eq!(usage.prompt_tokens, Some(32));
+		assert_eq!(usage.completion_tokens, Some(18));
+		assert_eq!(usage.total_tokens, Some(50));
+		assert_eq!(usage.completion_tokens_details.unwrap().reasoning_tokens, Some(15));
+	}
+}
+
+#[tokio::test]
 async fn deepseek_cache_usage_survives_native_stop_and_gateway_tail() {
 	let usage = serde_json::json!({
 		"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120,
